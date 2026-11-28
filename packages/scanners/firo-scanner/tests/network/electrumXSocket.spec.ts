@@ -14,14 +14,14 @@ vi.mock('net', () => ({
   connect: vi.fn(() => mockedSocket),
 }));
 
-const notification = {
-  jsonrpc: '2.0',
-  method: 'blockchain.headers.subscribe',
-  params: [{ hex: 'abcd', height: 10 }],
-};
-
 describe('ElectrumXSocket', () => {
   let socket: ElectrumXSocket;
+
+  const notification = {
+    jsonrpc: '2.0',
+    method: 'blockchain.headers.subscribe',
+    params: [{ hex: 'abcd', height: 10 }],
+  };
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -39,6 +39,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerNotificationCallback should call the callback with notification params
      * @dependencies
+     * @scenario
      * - register a callback
      * - push a notification
      * @expected
@@ -56,6 +57,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerNotificationCallback should not call callbacks of other methods
      * @dependencies
+     * @scenario
      * - register a callback for another method
      * - push a notification
      * @expected
@@ -77,6 +79,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerNotificationCallback should call all callbacks registered by different ids
      * @dependencies
+     * @scenario
      * - register two callbacks by different ids
      * - push a notification
      * @expected
@@ -105,6 +108,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerNotificationCallback should replace the callback registered by the same id
      * @dependencies
+     * @scenario
      * - register two callbacks by the same id
      * - push a notification
      * @expected
@@ -125,6 +129,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.unregisterNotificationCallback should stop calling the callback
      * @dependencies
+     * @scenario
      * - register a callback and unregister it
      * - push a notification
      * @expected
@@ -143,6 +148,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerNotificationCallback should call other callbacks when one throws
      * @dependencies
+     * @scenario
      * - register a throwing callback and a normal one
      * - push a notification
      * @expected
@@ -180,6 +186,7 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerReconnectCallback should not call the reconnect callback on first connection
      * @dependencies
+     * @scenario
      * - register a callback
      * - wait for the first handshake
      * @expected
@@ -197,7 +204,9 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.registerReconnectCallback should call the reconnect callback on each reconnect attempt
      * @dependencies
+     * @scenario
      * - register a callback
+     * - wait for the first handshake
      * - close the socket and wait for reconnect, twice
      * @expected
      * - callback should be called once per reconnect
@@ -217,7 +226,10 @@ describe('ElectrumXSocket', () => {
     /**
      * @target ElectrumXSocket.unregisterReconnectCallback should stop calling the reconnect callback
      * @dependencies
-     * - register a callback and unregister it
+     * @scenario
+     * - register a callback
+     * - wait for the first handshake
+     * - unregister the callback
      * - close the socket and wait for reconnect
      * @expected
      * - callback should not be called
