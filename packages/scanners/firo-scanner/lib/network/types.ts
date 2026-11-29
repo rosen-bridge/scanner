@@ -8,10 +8,21 @@ export interface ElectrumXResponse<Result> {
   };
 }
 
+export interface ElectrumXNotification<Params extends unknown[] = unknown[]> {
+  jsonrpc: '2.0';
+  method: string;
+  params: Params;
+}
+
 export interface BlockchainHeaderSubscribeResult {
   hex: string;
   height: number;
 }
+
+export type NotificationCallback<Params extends unknown[] = unknown[]> = (
+  params: Params,
+) => void;
+export type ReconnectCallback = () => void;
 
 export type RequestResolve<Result> = (value: Result) => void;
 export type RequestReject = (reason?: unknown) => void;

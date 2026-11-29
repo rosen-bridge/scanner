@@ -5,7 +5,10 @@ import * as tls from 'node:tls';
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 
 import {
+  ElectrumXNotification,
   ElectrumXResponse,
+  NotificationCallback,
+  ReconnectCallback,
   RequestType,
   RequestResolve,
   RequestReject,
@@ -25,6 +28,12 @@ export class ElectrumXSocket {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private activeRequests: Map<string, RequestType<any>> = new Map();
   private dataBuffer: string = '';
+  private notificationCallbacks: Map<
+    string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    { method: string; callback: NotificationCallback<any> }
+  > = new Map();
+  private reconnectCallbacks: Map<string, ReconnectCallback> = new Map();
   protected logger: AbstractLogger;
 
   constructor(
@@ -106,6 +115,7 @@ export class ElectrumXSocket {
       setTimeout(() => {
         this.logger.debug(`Reconnecting socket`);
         this.setupSocket();
+        this.runReconnectCallbacks();
       }, this.reconnectDelay * 1000);
       this.logger.info(`Scheduled reconnect for ${this.reconnectDelay}s`);
     });
@@ -128,6 +138,69 @@ export class ElectrumXSocket {
       this.connectionStatus = SocketConnectionStatus.CONNECTED;
       this.resendAllRequests();
     });
+  };
+
+  /**
+   * Registers a callback for server notifications (JSON-RPC messages with no
+   * `id`, e.g. pushes of a `blockchain.headers.subscribe` subscription) of
+   * the given method. Multiple callbacks can be registered, and registrations
+   * are kept across reconnects. If a callback is already registered by the id,
+   * it is replaced.
+   * @param id unique id of the callback
+   * @param method JSON-RPC method name of the notification
+   * @param callback called with the notification's `params`
+   */
+  registerNotificationCallback = <Params extends unknown[] = unknown[]>(
+    id: string,
+    method: string,
+    callback: NotificationCallback<Params>,
+  ): void => {
+    if (this.notificationCallbacks.has(id))
+      this.logger.info(`The notification callback [${id}] is replaced`);
+    else
+      this.logger.info(
+        `New notification callback is registered for method [${method}] by id [${id}]`,
+      );
+    this.notificationCallbacks.set(id, { method, callback });
+  };
+
+  /**
+   * Removes the notification callback registered by the id
+   * @param id id of the callback
+   */
+  unregisterNotificationCallback = (id: string): void => {
+    if (this.notificationCallbacks.delete(id))
+      this.logger.info(`Removed the notification callback [${id}]`);
+    else this.logger.debug(`No notification callback is registered by [${id}]`);
+  };
+
+  /**
+   * Registers a callback which is called on each reconnect attempt, right
+   * after the new connection is initiated. Server-side subscriptions are lost
+   * on reconnect, so this is the place to renew them (requests sent here are
+   * queued until the connection is ready). Multiple callbacks can be
+   * registered. If a callback is already registered by the id, it is replaced.
+   * @param id unique id of the callback
+   * @param callback
+   */
+  registerReconnectCallback = (
+    id: string,
+    callback: ReconnectCallback,
+  ): void => {
+    if (this.reconnectCallbacks.has(id))
+      this.logger.info(`The reconnect callback [${id}] is replaced`);
+    else this.logger.info(`New reconnect callback is registered by id [${id}]`);
+    this.reconnectCallbacks.set(id, callback);
+  };
+
+  /**
+   * Removes the reconnect callback registered by the id
+   * @param id id of the callback
+   */
+  unregisterReconnectCallback = (id: string): void => {
+    if (this.reconnectCallbacks.delete(id))
+      this.logger.info(`Removed the reconnect callback [${id}]`);
+    else this.logger.debug(`No reconnect callback is registered by [${id}]`);
   };
 
   /**
@@ -205,11 +278,16 @@ export class ElectrumXSocket {
    */
   private processResponse = (data: string): void => {
     this.logger.debug(`Trying to parse response: ${data}`);
-    let response: ElectrumXResponse<unknown>;
+    let response: ElectrumXResponse<unknown> | ElectrumXNotification;
     try {
       response = JSON.parse(data.toString());
     } catch (e: unknown) {
       this.logger.error(`Failed to parse response to JSON. Reason: ${e}`);
+      return;
+    }
+
+    if (this.isNotification(response)) {
+      this.runNotificationCallbacks(response);
       return;
     }
 
@@ -229,6 +307,50 @@ export class ElectrumXSocket {
       this.activeRequests.delete(response.id);
       if (response.result) request.resolve(response.result);
       else request.reject(response.error);
+    }
+  };
+
+  /**
+   * Whether the message is a server notification, i.e. it has a method and no id
+   * @param response parsed JSON-RPC message
+   */
+  private isNotification = (
+    response: ElectrumXResponse<unknown> | ElectrumXNotification,
+  ): response is ElectrumXNotification =>
+    !('id' in response) &&
+    typeof (response as ElectrumXNotification).method === 'string';
+
+  /**
+   * Calls the callbacks registered for the notification's method. An error
+   * thrown by a callback is logged and does not affect the other callbacks.
+   * @param notification
+   */
+  private runNotificationCallbacks = (
+    notification: ElectrumXNotification,
+  ): void => {
+    for (const [id, { method, callback }] of this.notificationCallbacks) {
+      if (method !== notification.method) continue;
+      try {
+        callback(notification.params);
+      } catch (e) {
+        this.logger.error(
+          `Notification callback [${id}] of method [${method}] failed: ${e}`,
+        );
+      }
+    }
+  };
+
+  /**
+   * Calls all registered reconnect callbacks. An error thrown by a callback is
+   * logged and does not affect the other callbacks.
+   */
+  private runReconnectCallbacks = (): void => {
+    for (const [id, callback] of this.reconnectCallbacks) {
+      try {
+        callback();
+      } catch (e) {
+        this.logger.error(`Reconnect callback [${id}] failed: ${e}`);
+      }
     }
   };
 

@@ -29,6 +29,14 @@ export class FiroElectrumXNetwork extends AbstractNetworkConnector<FiroRpcTransa
       logger.child('electrumXSocket'),
       useTls,
     );
+    this.client.registerNotificationCallback<[BlockchainHeaderSubscribeResult]>(
+      'firo-new-block',
+      'blockchain.headers.subscribe',
+      ([header]) =>
+        logger.debug(
+          `Received new block notification at height ${header.height}`,
+        ),
+    );
   }
 
   /**

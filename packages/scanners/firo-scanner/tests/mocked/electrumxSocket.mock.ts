@@ -19,6 +19,23 @@ export class ElectrumXSocketMock {
   };
 
   /**
+   * Delivers a raw JSON-RPC message to the `'data'` handler, as the server
+   * would do for a notification.
+   */
+  push = (message: unknown): void => {
+    const dataHandler = this.handlers.get('data');
+    if (!dataHandler) throw new Error(`The "data" event is not registered!`);
+    dataHandler(Buffer.from(JSON.stringify(message) + '\n'));
+  };
+
+  /**
+   * Emits the given socket event (e.g. `'close'`) to its registered handler.
+   */
+  emit = (event: string): void => {
+    this.handlers.get(event)?.();
+  };
+
+  /**
    * Parses each newline-delimited JSON-RPC request, pops the next queued
    * response for that method and delivers it to the `'data'` handler.
    * Throws if no response is queued for the method or no `'data'` handler
