@@ -161,7 +161,7 @@ class CardanoOgmiosScanner extends WebSocketScanner<Transaction> {
         let height = 0;
         if (blocks.length) {
           const foundedBlock = blocks.find(
-            (item) => (item.hash = intersectPoint.id),
+            (item) => item.hash === intersectPoint.id,
           );
           if (foundedBlock) {
             height = foundedBlock.height;

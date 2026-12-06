@@ -7,7 +7,12 @@ import {
   SpendInfo,
 } from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger } from '@rosen-bridge/abstract-logger';
-import { DataSource, In } from '@rosen-bridge/extended-typeorm';
+import {
+  DataSource,
+  In,
+  Not,
+  QueryRunner,
+} from '@rosen-bridge/extended-typeorm';
 import { BlockInfo } from '@rosen-bridge/scanner-interfaces';
 
 import EventTriggerEntity from '../entities/eventTriggerEntity';
@@ -139,6 +144,44 @@ class EventTriggerAction extends AbstractErgoBoxAction<
       }
     }
     return spentData;
+  };
+
+  /**
+   * revert spending updates when a block is deleted, clearing result and paymentTxId
+   * alongside the base spend* columns so a reorg does not leave resolved state behind
+   * @param queryRunner
+   * @param extractor
+   * @param block
+   * @returns reverted entities
+   */
+  protected revertBlockUpdates = async (
+    queryRunner: QueryRunner,
+    extractor: string,
+    block: string,
+  ): Promise<EventTriggerEntity[]> => {
+    const repository = queryRunner.manager.getRepository(EventTriggerEntity);
+    const updatedData = await repository.find({
+      where: {
+        extractor: extractor,
+        spendBlock: block,
+        block: Not(block),
+      },
+    });
+    await repository.update(
+      {
+        spendBlock: block,
+        extractor: extractor,
+      },
+      {
+        spendBlock: null,
+        spendHeight: null,
+        spendTxId: null,
+        spendIndex: null,
+        result: null,
+        paymentTxId: null,
+      },
+    );
+    return updatedData;
   };
 }
 
