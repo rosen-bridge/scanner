@@ -2,6 +2,7 @@
 .vscode
 *.tsbuildinfo
 coverage/
+.vitest-reports/
 dist/
 node_modules/
 yarn.lock

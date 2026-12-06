@@ -15,3 +15,11 @@ include:
     inputs:
       enable_ci_child: true
       enable_snapshot_publish_child: true
+
+coverage:
+  needs: [run_ci]
+  script:
+    - |
+      CHILD_ID=$(curl -sf --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/bridges" | jq -r '.[] | select(.name == "run_ci") | .downstream_pipeline.id')
+      curl -sf --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CHILD_ID" | jq -r '.coverage'
+  coverage: '/^(\d+(?:\.\d+)?)$/'

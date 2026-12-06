@@ -11,7 +11,7 @@
   "scripts": {
     "build": "npm run build --workspaces",
     "clean": "npm run clean --workspaces",
-    "coverage": "npm run coverage --workspaces",
+    "coverage": "npm run coverage --workspaces && vitest run --merge-reports=.vitest-reports --coverage -c vitest.shared.ts",
     "lint": "npm run lint --workspaces",
     "lint:check": "npm run lint:check --workspaces",
     "prepare": "husky install",
