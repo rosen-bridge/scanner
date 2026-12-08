@@ -11,17 +11,17 @@ export default defineConfig({
   test: {
     globals: true,
     passWithNoTests: mode === 'merge',
-    ...(mode === 'coverage' && {
-      watch: false,
-      reporters: ['default', 'blob'],
-      outputFile: {
-        blob: path.resolve(
-          import.meta.dirname,
-          '.vitest-reports',
-          `${path.basename(process.cwd())}.json`,
-        ),
-      },
-    }),
+    ...(mode === 'coverage' &&
+      process.env.CI === 'true' && {
+        reporters: ['default', 'blob'],
+        outputFile: {
+          blob: path.resolve(
+            import.meta.dirname,
+            '.vitest-reports',
+            `${path.basename(process.cwd())}.json`,
+          ),
+        },
+      }),
     coverage: {
       all: true,
       provider: 'istanbul',
