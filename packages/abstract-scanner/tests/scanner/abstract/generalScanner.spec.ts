@@ -15,7 +15,7 @@ import {
 
 let dataSource: DataSource;
 
-describe('generalScanner', () => {
+describe('GeneralScanner', () => {
   let blockCleanupConfig: BlockCleanupConfig;
   beforeEach(async () => {
     dataSource = await createDatabase();

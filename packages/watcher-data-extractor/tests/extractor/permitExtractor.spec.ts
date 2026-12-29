@@ -13,7 +13,7 @@ import { createDatabase } from './testUtils';
 let dataSource: DataSource;
 let extractor: PermitExtractor;
 
-describe('permitExtractor', () => {
+describe('PermitExtractor', () => {
   beforeEach(async () => {
     dataSource = await createDatabase();
     extractor = new PermitExtractor(

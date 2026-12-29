@@ -33,7 +33,7 @@ vi.mock('@rosen-bridge/abstract-extractor', async (importOriginal) => {
 let dataSource: DataSource;
 let extractor: CommitmentExtractor;
 
-describe('commitmentExtractor', () => {
+describe('CommitmentExtractor', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     mockInitializeData.mockResolvedValue(undefined);

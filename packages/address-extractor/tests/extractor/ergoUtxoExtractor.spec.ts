@@ -10,7 +10,7 @@ import { createDatabase } from './utils.mock';
 let dataSource: DataSource;
 let extractor: ErgoUTXOExtractor;
 
-describe('AddressExtractor', () => {
+describe('ErgoUTXOExtractor', () => {
   beforeEach(async () => {
     dataSource = await createDatabase();
     extractor = new ErgoUTXOExtractor(

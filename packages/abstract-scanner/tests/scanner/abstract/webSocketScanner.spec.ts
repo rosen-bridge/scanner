@@ -13,7 +13,7 @@ let dataSource: DataSource;
 let scanner: TestWebSocketScanner;
 let repository: Repository<BlockEntity>;
 
-describe('webSocketScanner', () => {
+describe('WebSocketScanner', () => {
   beforeEach(async () => {
     const blockCleanupConfig: BlockCleanupConfig = {
       active: true,

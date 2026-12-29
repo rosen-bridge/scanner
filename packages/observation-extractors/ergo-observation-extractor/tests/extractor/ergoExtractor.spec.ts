@@ -19,7 +19,7 @@ const watcherSK =
   '3870dab5e5fb3eebfdcb30031b65a8dbb8eec75ffe3558e7d0c7ef9529984ee1';
 let dataSource: DataSource;
 
-describe('extractorErgo', () => {
+describe('ErgoObservationExtractor', () => {
   beforeEach(async () => {
     dataSource = await createDatabase();
   });

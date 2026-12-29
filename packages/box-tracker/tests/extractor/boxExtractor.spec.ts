@@ -10,7 +10,7 @@ import { MAX_BOX_LENGTH } from '../../lib/const';
 import { BoxExtractor } from '../../lib/extractor/boxExtractor';
 import { createContext, createMockErgoBox } from '../testUtils';
 
-describe('MockBoxTracker', () => {
+describe('BoxExtractor', () => {
   let boxExtractor: BoxExtractor;
   const mockBlock: Block = {
     height: 100,
@@ -324,14 +324,14 @@ describe('MockBoxTracker', () => {
     });
   });
 
-  describe('getRecentBoxes', () => {
+  describe('getRecentBox', () => {
     /**
-     * @target getRecentBoxes should return undefined when boxes list is empty
+     * @target getRecentBox should return undefined when boxes list is empty
      * @scenario
      * - Call getRecentBox
      *
      * @expected
-     * - getRecentBoxes must return undefined
+     * - getRecentBox must return undefined
      */
     it('should return undefined when boxes list is empty', () => {
       setBoxes([]);
@@ -340,7 +340,7 @@ describe('MockBoxTracker', () => {
     });
 
     /**
-     * @target getRecentBoxes should return the latest box when boxes exist
+     * @target getRecentBox should return the latest box when boxes exist
      *
      * @scenario
      * - Two boxes exist in the list

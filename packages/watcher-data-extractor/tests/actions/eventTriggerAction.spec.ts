@@ -8,7 +8,7 @@ import { sampleEventEntity } from './eventTriggerActionData';
 
 let dataSource: DataSource;
 
-describe('EventTrigger', () => {
+describe('EventTriggerAction', () => {
   let action: EventTriggerAction;
   let repository: Repository<EventTriggerEntity>;
   beforeEach(async () => {
