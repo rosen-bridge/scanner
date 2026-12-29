@@ -1,7 +1,10 @@
 import { blake2b } from 'blakejs';
 import { Buffer } from 'buffer';
 
-import { AbstractExtractor } from '@rosen-bridge/abstract-extractor';
+import {
+  AbstractExtractor,
+  BlockTransactionContext,
+} from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import { DataSource, SelectQueryBuilder } from '@rosen-bridge/extended-typeorm';
 import { AbstractRosenDataExtractor } from '@rosen-bridge/rosen-extractor';
@@ -64,10 +67,12 @@ export abstract class AbstractObservationExtractor<
    *  transactions and in case of success return true and in case of failure returns false
    * @param txs
    * @param block
+   * @param ctx block transaction context
    */
   processTransactions = (
     txs: Array<TransactionType>,
     block: BlockInfo,
+    ctx: BlockTransactionContext,
   ): Promise<boolean> => {
     const observations: Array<ExtractedObservation> = [];
     const filteredTxs = this.preprocessTransactions(txs, block);
@@ -94,15 +99,42 @@ export abstract class AbstractObservationExtractor<
         });
       }
     });
-    return this.actions.storeObservations(observations, block, this.getId());
+    return this.actions.storeObservations(
+      observations,
+      block,
+      this.getId(),
+      ctx.manager,
+    );
+  };
+
+  /**
+   * gets the data prepared for the block by `prepareBlock`
+   * the data must be already prepared by the caller, as no network call is
+   * allowed in the block transaction
+   * @param block
+   * @param ctx block transaction context
+   */
+  protected getPreparedData = (
+    block: BlockInfo,
+    ctx: BlockTransactionContext,
+  ): unknown => {
+    if (ctx.prepared === undefined)
+      throw Error(
+        `Block [${block.hash}] is not prepared for extractor [${this.getId()}]`,
+      );
+    return ctx.prepared;
   };
 
   /**
    * fork one block and remove all stored information for this block
-   * @param hash: block hash
+   * @param hash : block hash
+   * @param ctx block transaction context
    */
-  forkBlock = async (hash: string): Promise<void> => {
-    await this.actions.deleteBlockObservation(hash, this.getId());
+  forkBlock = async (
+    hash: string,
+    ctx: BlockTransactionContext,
+  ): Promise<void> => {
+    await this.actions.deleteBlockObservation(hash, this.getId(), ctx.manager);
   };
 
   /**

@@ -2,6 +2,7 @@ import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import { BlockEntity } from '@rosen-bridge/abstract-scanner';
 import {
   DataSource,
+  EntityManager,
   Repository,
   SelectQueryBuilder,
 } from '@rosen-bridge/extended-typeorm';
@@ -23,12 +24,18 @@ export class TxAction {
    * remove all inserted transaction for specific block in specific extractor from database
    * @param blockId selected block id
    * @param extractor selected extractor
+   * @param manager entity manager of the block transaction
    */
-  deleteBlockTxs = async (blockId: string, extractor: string) => {
+  deleteBlockTxs = async (
+    blockId: string,
+    extractor: string,
+    manager: EntityManager,
+  ) => {
     this.logger.debug(
       `Deleting transactions of block ${blockId} and extractor ${extractor}`,
     );
-    await this.repository
+    await manager
+      .getRepository(AddressTxsEntity)
       .createQueryBuilder()
       .delete()
       .where('extractor = :extractor AND blockId = :blockId', {
@@ -44,19 +51,22 @@ export class TxAction {
    * @param txs
    * @param block
    * @param extractor
+   * @param manager entity manager of the block transaction
    */
   storeTxs = async (
     txs: Array<ExtractedTx>,
     block: BlockInfo,
     extractor: string,
+    manager: EntityManager,
   ) => {
-    await this.deleteBlockTxs(block.hash, extractor);
+    await this.deleteBlockTxs(block.hash, extractor, manager);
     this.logger.debug(
       `Inserting new transactions [${txs.map(
         (tx) => tx.signedHash,
       )}] in block ${block.hash} and extractor ${extractor}`,
     );
-    await this.repository
+    await manager
+      .getRepository(AddressTxsEntity)
       .createQueryBuilder()
       .insert()
       .values(

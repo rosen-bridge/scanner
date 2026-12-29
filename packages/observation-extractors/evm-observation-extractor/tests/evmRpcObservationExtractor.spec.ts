@@ -51,10 +51,12 @@ describe('EvmRpcObservationExtractor', () => {
       vi.spyOn(txRes, 'wait').mockReturnValue(tx as any);
 
       // run test
-      const res = await extractor.processTransactions(
-        [txRes],
-        generateBlockEntity(dataSource, 'block-id'),
-      );
+      const block = generateBlockEntity(dataSource, 'block-id');
+      const res = await extractor.processTransactions([txRes], block, {
+        manager: dataSource.manager,
+        afterCommit: vi.fn(),
+        prepared: await extractor.prepareBlock([txRes], block),
+      });
 
       // check returned valid
       expect(res).toEqual(true);
@@ -91,10 +93,12 @@ describe('EvmRpcObservationExtractor', () => {
       });
 
       // run test
-      const res = await extractor.processTransactions(
-        [txRes],
-        generateBlockEntity(dataSource, 'block-id'),
-      );
+      const block = generateBlockEntity(dataSource, 'block-id');
+      const res = await extractor.processTransactions([txRes], block, {
+        manager: dataSource.manager,
+        afterCommit: vi.fn(),
+        prepared: await extractor.prepareBlock([txRes], block),
+      });
 
       // check returned valid
       expect(res).toEqual(true);
@@ -121,10 +125,12 @@ describe('EvmRpcObservationExtractor', () => {
     it('should return true with no observation in database on invalid lock tx', async () => {
       vi.spyOn(extractor.getRosenExtractor(), 'get').mockReturnValue(undefined);
 
-      const res = await extractor.processTransactions(
-        [txRes],
-        generateBlockEntity(dataSource, 'block-id'),
-      );
+      const block = generateBlockEntity(dataSource, 'block-id');
+      const res = await extractor.processTransactions([txRes], block, {
+        manager: dataSource.manager,
+        afterCommit: vi.fn(),
+        prepared: await extractor.prepareBlock([txRes], block),
+      });
 
       // check returned valid
       expect(res).toEqual(true);
@@ -134,5 +140,66 @@ describe('EvmRpcObservationExtractor', () => {
       const [, rowsCount] = await repository.findAndCount();
       expect(rowsCount).toEqual(0);
     }, 100000);
+
+    /**
+     * @target EvmRpcObservationExtractor.processTransactions should store the prepared observations without any network call
+     * @dependencies
+     * - database
+     * - network
+     * @scenario
+     * - prepare the block
+     * - run test (call `processTransactions` with the prepared data)
+     * @expected
+     * - should return true and store the observation
+     * - the network should not be called while processing
+     */
+    it('should store the prepared observations without any network call', async () => {
+      vi.spyOn(extractor.getRosenExtractor(), 'get').mockReturnValue(rosenData);
+      const networkSpy = vi.spyOn(txRes, 'wait').mockReturnValue(tx as any);
+      networkSpy.mockClear();
+      const block = generateBlockEntity(dataSource, 'block-id');
+      const prepared = await extractor.prepareBlock([txRes], block);
+      expect(networkSpy).toHaveBeenCalledTimes(1);
+      networkSpy.mockClear();
+      const repository = dataSource.getRepository(ObservationEntity);
+      expect(await repository.count()).toEqual(0);
+
+      const res = await extractor.processTransactions([txRes], block, {
+        manager: dataSource.manager,
+        afterCommit: vi.fn(),
+        prepared,
+      });
+
+      expect(res).toEqual(true);
+      expect(networkSpy).not.toHaveBeenCalled();
+      expect(await repository.find()).toEqual([expectedObservation]);
+    });
+
+    /**
+     * @target EvmRpcObservationExtractor.processTransactions should fail when the block is not prepared
+     * @dependencies
+     * - database
+     * - network
+     * @scenario
+     * - run test (call `processTransactions` with a context without prepared data)
+     * @expected
+     * - should throw without any network call or write
+     */
+    it('should fail when the block is not prepared', async () => {
+      vi.spyOn(extractor.getRosenExtractor(), 'get').mockReturnValue(rosenData);
+      const networkSpy = vi.spyOn(txRes, 'wait').mockReturnValue(tx as any);
+      networkSpy.mockClear();
+      const block = generateBlockEntity(dataSource, 'block-id');
+      await expect(
+        extractor.processTransactions([txRes], block, {
+          manager: dataSource.manager,
+          afterCommit: vi.fn(),
+        }),
+      ).rejects.toThrow('not prepared');
+      expect(networkSpy).not.toHaveBeenCalled();
+      expect(await dataSource.getRepository(ObservationEntity).count()).toEqual(
+        0,
+      );
+    });
   });
 });

@@ -6,6 +6,7 @@
   },
   "include": ["tests", "lib"],
   "references": [
+    { "path": "../../abstract-extractor" },
     { "path": "../../abstract-observation-extractor" },
     { "path": "../../scanners/evm-scanner" },
     { "path": "../../scanner-interfaces" }

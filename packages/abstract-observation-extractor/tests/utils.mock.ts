@@ -2,7 +2,7 @@ import {
   migrations as scannerMigrations,
   BlockEntity,
 } from '@rosen-bridge/abstract-scanner';
-import { DataSource } from '@rosen-bridge/extended-typeorm';
+import { DataSource, EntityManager } from '@rosen-bridge/extended-typeorm';
 
 import { migrations, ObservationEntity } from '../lib';
 
@@ -34,4 +34,21 @@ export const generateBlockEntity = (
     parentHash: parent ? parent : '1',
     hash: hash,
   });
+};
+
+/**
+ * runs the function in a transaction and rolls it back
+ */
+export const runAndRollback = async (
+  dataSource: DataSource,
+  fn: (manager: EntityManager) => Promise<unknown>,
+) => {
+  const runner = dataSource.createQueryRunner();
+  await runner.startTransaction();
+  try {
+    await fn(runner.manager);
+  } finally {
+    await runner.rollbackTransaction();
+    await runner.release();
+  }
 };

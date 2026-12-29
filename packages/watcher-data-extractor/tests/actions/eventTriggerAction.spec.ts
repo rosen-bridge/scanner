@@ -44,6 +44,7 @@ describe('EventTrigger', () => {
         ],
         block,
         'extractorId',
+        undefined,
       );
       expect(
         (await repository.findBy({ identifier: 'id', spendBlock: 'hash' }))
@@ -54,6 +55,44 @@ describe('EventTrigger', () => {
           .length,
       ).toEqual(0);
       expect(result).toEqual([{ identifier: 'id' }]);
+    });
+
+    /**
+     * @target eventTriggerActions.spendBoxes should write only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a box
+     * - run test in a transaction (call `spendBoxes`)
+     * - roll back the transaction
+     * @expected
+     * - the box should be spent in the transaction
+     * - the box should be unspent after the rollback
+     */
+    it('should write only through the given manager', async () => {
+      await repository.insert(sampleEventEntity);
+      const runner = dataSource.createQueryRunner();
+      await runner.startTransaction();
+      await action.spendBoxes(
+        [
+          {
+            boxId: 'id',
+            txId: 'spendTxId',
+            index: 0,
+            extras: { result: EventResult.fraud, paymentTxId: 'txId' },
+          },
+        ],
+        block,
+        'extractorId',
+        runner.manager,
+      );
+      expect(
+        await runner.manager
+          .getRepository(EventTriggerEntity)
+          .countBy({ spendBlock: 'hash' }),
+      ).toEqual(1);
+      await runner.rollbackTransaction();
+      expect(await repository.countBy({ spendBlock: 'hash' })).toEqual(0);
     });
   });
 });

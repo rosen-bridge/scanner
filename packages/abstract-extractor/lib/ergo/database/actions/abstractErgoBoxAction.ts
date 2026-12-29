@@ -3,11 +3,11 @@ import { chunk } from 'lodash-es';
 import { AbstractLogger } from '@rosen-bridge/abstract-logger';
 import {
   DataSource,
+  EntityManager,
   In,
   Not,
   EntityTarget,
   FindOptionsWhere,
-  QueryRunner,
   SelectQueryBuilder,
 } from '@rosen-bridge/extended-typeorm';
 import { BlockInfo } from '@rosen-bridge/scanner-interfaces';
@@ -32,17 +32,17 @@ export abstract class AbstractErgoBoxAction<
   /**
    * revert the spending updates when a block is deleted
    * remove spending information of boxes that are spent in the block
-   * @param queryRunner
+   * @param manager
    * @param extractor
    * @param block
    * @returns
    */
   protected revertBlockUpdates = async (
-    queryRunner: QueryRunner,
+    manager: EntityManager,
     extractor: string,
     block: string,
   ): Promise<ExtractorEntity[]> => {
-    const repository = queryRunner.manager.getRepository(this.repo);
+    const repository = manager.getRepository(this.repo);
     const updatedData = await repository.find({
       where: {
         extractor: extractor,
@@ -77,20 +77,20 @@ export abstract class AbstractErgoBoxAction<
    * @param spendInfos
    * @param block
    * @param extractor
+   * @param manager entity manager of the block transaction, or undefined to
+   * run in its own transaction
    * @returns spent box ids
    */
   updateSpendingInfo = async (
     spendInfos: Array<SpendInfo>,
     block: BlockInfo,
     extractor: string,
+    manager: EntityManager | undefined,
   ): Promise<EntityInfo[]> => {
     const spentData: EntityInfo[] = [];
     const spendInfoChunks = chunk(spendInfos, DB_CHUNK_SIZE);
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-    try {
-      const repository = queryRunner.manager.getRepository(this.repo);
+    await this.runWithManager(manager, async (manager) => {
+      const repository = manager.getRepository(this.repo);
       for (const spendInfoChunk of spendInfoChunks) {
         const spendInfoMap = new Map(
           spendInfoChunk.map((info) => [info.boxId, info]),
@@ -140,13 +140,7 @@ export abstract class AbstractErgoBoxAction<
           spentData.push({ identifier: box.identifier });
         }
       }
-      await queryRunner.commitTransaction();
-    } catch (error) {
-      await queryRunner.rollbackTransaction();
-      throw error;
-    } finally {
-      await queryRunner.release();
-    }
+    });
     if (spentData.length > 0) {
       this.logger.info(
         `Updated spending info of ${spentData.length} boxes in block ${block.hash} and ${extractor} extractor`,

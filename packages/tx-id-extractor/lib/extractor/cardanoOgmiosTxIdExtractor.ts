@@ -1,6 +1,9 @@
 import { Transaction } from '@cardano-ogmios/schema';
 
-import { AbstractExtractor } from '@rosen-bridge/abstract-extractor';
+import {
+  AbstractExtractor,
+  BlockTransactionContext,
+} from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import { DataSource, SelectQueryBuilder } from '@rosen-bridge/extended-typeorm';
 import { BlockInfo } from '@rosen-bridge/scanner-interfaces';
@@ -36,22 +39,28 @@ export class CardanoOgmiosTxIdExtractor extends AbstractExtractor<
    * gets block id and transactions corresponding to the block and saves all transaction ids in database
    * @param txs
    * @param block
+   * @param ctx block transaction context
    */
   processTransactions = async (
     txs: Array<Transaction>,
     block: BlockInfo,
+    ctx: BlockTransactionContext,
   ): Promise<boolean> => {
     const txIds = txs.map((item) => item.id);
-    await this.action.storeTxs(txIds, block, this.getId());
+    await this.action.storeTxs(txIds, block, this.getId(), ctx.manager);
     return true;
   };
 
   /**
    * fork one block and remove all stored txId for this block
    * @param hash: block hash
+   * @param ctx block transaction context
    */
-  forkBlock = async (hash: string): Promise<void> => {
-    await this.action.deleteBlockTxs(hash, this.getId());
+  forkBlock = async (
+    hash: string,
+    ctx: BlockTransactionContext,
+  ): Promise<void> => {
+    await this.action.deleteBlockTxs(hash, this.getId(), ctx.manager);
   };
 
   /**

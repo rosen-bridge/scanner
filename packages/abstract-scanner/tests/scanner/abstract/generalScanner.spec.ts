@@ -6,6 +6,7 @@ import { BlockCleanupConfig } from '../../../lib';
 import {
   ExtractorTest,
   insertBlocks,
+  StoringExtractorTest,
   NetworkConnectorTest,
   createDatabase,
   TestTransaction,
@@ -590,24 +591,19 @@ describe('generalScanner', () => {
         network,
         blockCleanupConfig,
       );
-      const mockedInit = vi.spyOn(scanner as any, 'initialize').mockReturnValue(
-        new Promise((resolve, reject) => {
-          scanner.action
-            .saveBlock({
+      const mockedInit = vi
+        .spyOn(scanner as any, 'initialize')
+        .mockImplementation(() =>
+          scanner.action.saveBlock(
+            {
               height: 2,
               parentHash: 'parent',
               hash: 'hash',
               timestamp: 10,
-            })
-            .then((res: any) => {
-              if (typeof res === 'boolean') {
-                reject();
-              } else {
-                resolve(res);
-              }
-            });
-        }),
-      );
+            },
+            dataSource.manager,
+          ),
+        );
       await scanner.update();
       expect(mockedInit).toBeCalled();
     });
@@ -853,6 +849,67 @@ describe('generalScanner', () => {
       await scanner.update();
 
       expect(scanner.getBlockChainLastHeight()).toEqual(200);
+    });
+
+    /**
+     * @target update should store nothing for a block when an extractor fails, and store it in the next try
+     * @dependencies
+     * - database
+     * - network
+     * @scenario
+     * - store 2 blocks and register two extractors initialized at the last block
+     * - mock network to have one new block
+     * - mock the second extractor to fail once
+     * - run test twice (call `update`)
+     * @expected
+     * - after the first call, the new block, the extracted data and the
+     *   extractors status of the block should not exist
+     * - after the second call, the block and the data of both extractors should
+     *   be stored and callbacks should be called once
+     */
+    it('should store nothing for a block when an extractor fails, and store it in the next try', async () => {
+      const network = new NetworkConnectorTest();
+      vi.spyOn(network, 'getCurrentHeight').mockResolvedValue(3);
+      vi.spyOn(network, 'getBlockAtHeight').mockImplementation(
+        async (height) => ({
+          height,
+          hash: `${height}`,
+          parentHash: `${height - 1}`,
+          timestamp: height * 10,
+        }),
+      );
+      const scanner = new TestGeneralScanner(
+        'first',
+        dataSource,
+        network,
+        blockCleanupConfig,
+      );
+      await insertBlocks(scanner, 2);
+      const extractors = ['ext1', 'ext2'].map(
+        (id) => new StoringExtractorTest(id),
+      );
+      for (const extractor of extractors)
+        await scanner.registerExtractor(extractor);
+      vi.spyOn(extractors[1], 'processTransactions').mockResolvedValueOnce(
+        false,
+      );
+
+      await scanner.update();
+      expect((await scanner.action.getLastSavedBlock())?.height).toEqual(2);
+      expect(await extractors[0].getStoredBlocks(dataSource)).toEqual([]);
+      expect(extractors[0].callbacks).toEqual([]);
+      for (const status of await scanner.action.getExtractorsStatus([
+        'ext1',
+        'ext2',
+      ]))
+        expect(status.updateBlockHash).toEqual('2');
+
+      await scanner.update();
+      expect((await scanner.action.getLastSavedBlock())?.height).toEqual(3);
+      for (const extractor of extractors) {
+        expect(await extractor.getStoredBlocks(dataSource)).toEqual(['3']);
+        expect(extractor.callbacks).toEqual(['insert 3']);
+      }
     });
   });
 });

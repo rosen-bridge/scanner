@@ -6,6 +6,7 @@
   },
   "include": ["tests", "lib"],
   "references": [
+    { "path": "../../abstract-extractor" },
     { "path": "../../abstract-observation-extractor" },
     { "path": "../../abstract-scanner" },
     { "path": "../../scanners/bitcoin-scanner" }

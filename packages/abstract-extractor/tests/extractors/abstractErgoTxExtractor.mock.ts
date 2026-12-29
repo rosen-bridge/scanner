@@ -16,6 +16,6 @@ export class MockedErgoTxExtractor extends AbstractErgoTxExtractor<
   hasTxData = (
     tx: Transaction, // eslint-disable-line @typescript-eslint/no-unused-vars
   ) => false;
-  extractTxData = () => undefined;
+  extractTxData = (): AbstractEntityData | undefined => undefined;
   getId = () => 'TestErgoExtractor';
 }

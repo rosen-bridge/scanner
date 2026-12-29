@@ -7,6 +7,7 @@ import {
   InputExtension,
 } from '@rosen-bridge/scanner-interfaces';
 
+import { BlockTransactionContext } from '../../abstractExtractor';
 import {
   ERGO_CLEANUP_THRESHOLD_DEPTH,
   SPENT_BOX_TRIM_COUNT_IN_ROUND,
@@ -117,11 +118,13 @@ export abstract class AbstractErgoBoxExtractor<
    * process a list of transactions in a block and store required information
    * @param txs list of transactions in the block
    * @param block
+   * @param ctx block transaction context, missing only in the initialization
    * @return true if the process is completed successfully and false otherwise
    */
   processTransactions = async (
     txs: Transaction[],
     block: BlockInfo,
+    ctx?: BlockTransactionContext,
   ): Promise<boolean> => {
     try {
       const boxes: Array<ExtractedData> = [];
@@ -151,7 +154,14 @@ export abstract class AbstractErgoBoxExtractor<
       }
 
       if (boxes.length > 0) {
-        if (!(await this.actions.storeEntities(boxes, block, this.getId()))) {
+        if (
+          !(await this.actions.storeEntities(
+            boxes,
+            block,
+            this.getId(),
+            ctx?.manager,
+          ))
+        ) {
           this.logger.warn(
             `Data insertion failed for ${this.getId()} at the block ${
               block.height
@@ -159,15 +169,22 @@ export abstract class AbstractErgoBoxExtractor<
           );
           return false;
         }
-        this.triggerCallbacks(CallbackType.Insert, boxes);
+        this.runAfterCommit(
+          () => this.triggerCallbacks(CallbackType.Insert, boxes),
+          ctx,
+        );
       }
       const spentData = await this.actions.updateSpendingInfo(
         spentInfos,
         block,
         this.getId(),
+        ctx?.manager,
       );
       if (spentData.length > 0) {
-        this.triggerCallbacks(CallbackType.Spend, spentData);
+        this.runAfterCommit(
+          () => this.triggerCallbacks(CallbackType.Spend, spentData),
+          ctx,
+        );
       }
     } catch (e) {
       this.logger.error(
@@ -180,7 +197,10 @@ export abstract class AbstractErgoBoxExtractor<
       }
       return false;
     }
-    this.removeOldConfirmedSpentBoxes(block).catch(() => {});
+    this.runAfterCommit(
+      () => this.removeOldConfirmedSpentBoxes(block).catch(() => {}),
+      ctx,
+    );
     return true;
   };
 

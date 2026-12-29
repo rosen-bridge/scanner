@@ -5,7 +5,10 @@ import {
   TransactionResponse,
 } from 'ethers';
 
-import { AbstractExtractor } from '@rosen-bridge/abstract-extractor';
+import {
+  AbstractExtractor,
+  BlockTransactionContext,
+} from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import { DataSource, SelectQueryBuilder } from '@rosen-bridge/extended-typeorm';
 import { BlockInfo } from '@rosen-bridge/scanner-interfaces';
@@ -54,15 +57,16 @@ export class EvmTxExtractor extends AbstractExtractor<
   getId = () => this.id;
 
   /**
-   * gets block id and transactions corresponding to the block and saves all transaction ids in database
+   * fetches the status of all transactions of the address from the network
    * @param txs
    * @param block
+   * @returns map of transaction hash to its status
    */
-  processTransactions = async (
+  prepareBlock = async (
     txs: Array<TransactionResponse>,
     block: BlockInfo,
-  ): Promise<boolean> => {
-    const extractedTxs: Array<ExtractedTx> = [];
+  ): Promise<Map<string, EvmTxStatus>> => {
+    const statuses = new Map<string, EvmTxStatus>();
     for (const tx of txs) {
       if (tx.from === null) {
         throw Error('ImpossibleBehavior: RPC transactions must have `from`.');
@@ -70,39 +74,81 @@ export class EvmTxExtractor extends AbstractExtractor<
       if (tx.hash === null) {
         throw Error('ImpossibleBehavior: RPC transactions must have `hash`.');
       }
-      if (tx.from.toLowerCase() === this.address) {
-        let status: EvmTxStatus;
-        try {
-          const result = await tx.wait(0);
-          if (result) status = EvmTxStatus.succeed;
-          else
-            throw Error(
-              `ImpossibleBehavior: Evm Tx [${tx.hash}] is included in block [${block.hash}] but waiting resulted is null or undefined`,
-            );
-        } catch (e) {
-          if (isCallException(e)) status = EvmTxStatus.failed;
-          else throw e;
-        }
-        extractedTxs.push({
-          unsignedHash: Transaction.from(tx).unsignedHash,
-          signedHash: tx.hash,
-          nonce: tx.nonce,
-          address: tx.from.toLowerCase(),
-          status: status,
-        });
+      if (!this.isFromAddress(tx)) continue;
+      try {
+        const result = await tx.wait(0);
+        if (!result)
+          throw Error(
+            `ImpossibleBehavior: Evm Tx [${tx.hash}] is included in block [${block.hash}] but waiting resulted is null or undefined`,
+          );
+        statuses.set(tx.hash, EvmTxStatus.succeed);
+      } catch (e) {
+        if (!isCallException(e)) throw e;
+        statuses.set(tx.hash, EvmTxStatus.failed);
       }
     }
+    return statuses;
+  };
+
+  /**
+   * gets block id and transactions corresponding to the block and saves all transaction ids in database
+   * @param txs
+   * @param block
+   * @param ctx block transaction context, containing the prepared statuses
+   */
+  processTransactions = async (
+    txs: Array<TransactionResponse>,
+    block: BlockInfo,
+    ctx: BlockTransactionContext,
+  ): Promise<boolean> => {
+    const statuses = ctx.prepared as Map<string, EvmTxStatus> | undefined;
+    if (!statuses)
+      throw Error(
+        `Transaction statuses of block [${block.hash}] are not prepared`,
+      );
+    const extractedTxs: Array<ExtractedTx> = [];
+    for (const tx of txs) {
+      if (!this.isFromAddress(tx)) continue;
+      const status = statuses.get(tx.hash);
+      if (!status)
+        throw Error(
+          `Status of Evm Tx [${tx.hash}] in block [${block.hash}] is not prepared`,
+        );
+      extractedTxs.push({
+        unsignedHash: Transaction.from(tx).unsignedHash,
+        signedHash: tx.hash,
+        nonce: tx.nonce,
+        address: tx.from.toLowerCase(),
+        status: status,
+      });
+    }
     if (extractedTxs.length > 0)
-      await this.action.storeTxs(extractedTxs, block, this.getId());
+      await this.action.storeTxs(
+        extractedTxs,
+        block,
+        this.getId(),
+        ctx.manager,
+      );
     return true;
   };
 
   /**
-   * fork one block and remove all stored txId for this block
-   * @param hash: block hash
+   * checks if the transaction is sent from the tracked address
+   * @param tx
    */
-  forkBlock = async (hash: string): Promise<void> => {
-    await this.action.deleteBlockTxs(hash, this.getId());
+  private isFromAddress = (tx: TransactionResponse): boolean =>
+    tx.from.toLowerCase() === this.address;
+
+  /**
+   * fork one block and remove all stored txId for this block
+   * @param hash : block hash
+   * @param ctx block transaction context
+   */
+  forkBlock = async (
+    hash: string,
+    ctx: BlockTransactionContext,
+  ): Promise<void> => {
+    await this.action.deleteBlockTxs(hash, this.getId(), ctx.manager);
   };
 
   /**

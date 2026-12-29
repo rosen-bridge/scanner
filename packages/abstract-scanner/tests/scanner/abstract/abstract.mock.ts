@@ -1,6 +1,10 @@
-import { AbstractExtractor } from '@rosen-bridge/abstract-extractor';
+import {
+  AbstractExtractor,
+  BlockTransactionContext,
+} from '@rosen-bridge/abstract-extractor';
 import {
   DataSource,
+  EntityManager,
   ObjectLiteral,
   SelectQueryBuilder,
 } from '@rosen-bridge/extended-typeorm';
@@ -42,6 +46,7 @@ export class ExtractorTest extends AbstractExtractor<
   processTransactions = (
     txs: Array<TestTransaction>,
     block: BlockInfo,
+    ctx: BlockTransactionContext, // eslint-disable-line @typescript-eslint/no-unused-vars
   ): Promise<boolean> => {
     this.txs.push({ txs, block });
     return Promise.resolve(true);
@@ -50,7 +55,10 @@ export class ExtractorTest extends AbstractExtractor<
   getId = (): string => {
     return this.id;
   };
-  forkBlock = (hash: string) => {
+  forkBlock = (
+    hash: string,
+    ctx: BlockTransactionContext, // eslint-disable-line @typescript-eslint/no-unused-vars
+  ): Promise<void> => {
     this.forked.push(hash);
     return Promise.resolve();
   };
@@ -60,6 +68,70 @@ export class ExtractorTest extends AbstractExtractor<
 
   createUsedBlocksQuery: () => SelectQueryBuilder<ObjectLiteral>[];
 }
+
+/**
+ * An extractor that stores one row for each block. There is no extracted data
+ * entity in this package, so the row is an `ExtractorStatusEntity` with
+ * extractor id as its `scannerId` and block hash as its `extractorId`
+ */
+export class StoringExtractorTest extends ExtractorTest {
+  contexts: Array<BlockTransactionContext> = [];
+  callbacks: Array<string> = [];
+
+  processTransactions = async (
+    txs: Array<TestTransaction>,
+    block: BlockInfo,
+    ctx: BlockTransactionContext,
+  ): Promise<boolean> => {
+    this.contexts.push(ctx);
+    await ctx.manager.getRepository(ExtractorStatusEntity).insert({
+      scannerId: this.id,
+      extractorId: block.hash,
+      updateHeight: block.height,
+      updateBlockHash: block.hash,
+    });
+    ctx.afterCommit(() => {
+      this.callbacks.push(`insert ${block.hash}`);
+    });
+    return true;
+  };
+
+  forkBlock = async (hash: string, ctx: BlockTransactionContext) => {
+    await ctx.manager
+      .getRepository(ExtractorStatusEntity)
+      .delete({ scannerId: this.id, extractorId: hash });
+    ctx.afterCommit(() => {
+      this.callbacks.push(`delete ${hash}`);
+    });
+  };
+
+  /**
+   * returns hash of the blocks with stored data, sorted by height
+   */
+  getStoredBlocks = async (dataSource: DataSource): Promise<string[]> => {
+    const rows = await dataSource
+      .getRepository(ExtractorStatusEntity)
+      .find({ where: { scannerId: this.id }, order: { updateHeight: 'ASC' } });
+    return rows.map((row) => row.extractorId);
+  };
+}
+
+/**
+ * runs the function in a transaction and rolls it back
+ */
+export const runAndRollback = async (
+  dataSource: DataSource,
+  fn: (manager: EntityManager) => Promise<unknown>,
+) => {
+  const runner = dataSource.createQueryRunner();
+  await runner.startTransaction();
+  try {
+    await fn(runner.manager);
+  } finally {
+    await runner.rollbackTransaction();
+    await runner.release();
+  }
+};
 
 export class NetworkConnectorTest extends AbstractNetworkConnector<TestTransaction> {
   getBlockAtHeight = (height: number): Promise<Block> => {
@@ -141,13 +213,15 @@ export const insertBlocks = async (
 ) => {
   for (let index = 1; index <= count; index++) {
     const parent = index > 1 ? `${index - 1}` : ' ';
-    await scanner.action.saveBlock({
-      parentHash: parent,
-      hash: `${index}`,
-      height: index,
-      timestamp: 10 * index,
-    });
-    await scanner.action.updateBlockStatus(index, 'hash', []);
+    await scanner.action.saveBlock(
+      {
+        parentHash: parent,
+        hash: `${index}`,
+        height: index,
+        timestamp: 10 * index,
+      },
+      scanner.action.dataSource.manager,
+    );
   }
 };
 

@@ -7,6 +7,7 @@ import {
   insertMockTransactions,
   createDatabase,
   generateRandomId,
+  runAndRollback,
 } from '../testUtils';
 
 let dataSource: DataSource;
@@ -22,6 +23,14 @@ describe('TxAction', () => {
 
   const testAddress1 = '0xedee4752e5a2f595151c94762fb38e5730357785';
   const testAddress2 = '0x103931ca7ea5a385918e77e64fdd96430f6d2eca';
+
+  const sampleTx = {
+    unsignedHash: '0x01',
+    signedHash: '0x02',
+    nonce: 0,
+    address: testAddress1,
+    status: EvmTxStatus.succeed,
+  };
 
   describe('deleteBlockTxs', () => {
     /**
@@ -46,7 +55,7 @@ describe('TxAction', () => {
         };
       });
       for (const tx of txs) await repository.insert(tx);
-      await action.deleteBlockTxs('block1', 'extractor1');
+      await action.deleteBlockTxs('block1', 'extractor1', dataSource.manager);
       expect(await repository.count()).toEqual(3);
     });
 
@@ -72,8 +81,36 @@ describe('TxAction', () => {
         };
       });
       for (const tx of txs) await repository.insert(tx);
-      await action.deleteBlockTxs('block1', 'extractor1');
+      await action.deleteBlockTxs('block1', 'extractor1', dataSource.manager);
       expect(await repository.count()).toEqual(3);
+    });
+
+    /**
+     * @target TxAction.deleteBlockTxs should delete only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - store a tx
+     * - run test in a transaction (call `deleteBlockTxs`)
+     * - roll back the transaction
+     * @expected
+     * - the tx should not exist in the transaction
+     * - the tx should exist after the rollback
+     */
+    it('should delete txs only through the given manager', async () => {
+      await action.storeTxs(
+        [sampleTx],
+        { height: 0, hash: 'block1' },
+        'extractor1',
+        dataSource.manager,
+      );
+      await runAndRollback(dataSource, async (manager) => {
+        await action.deleteBlockTxs('block1', 'extractor1', manager);
+        expect(await manager.getRepository(AddressTxsEntity).count()).toEqual(
+          0,
+        );
+      });
+      expect(await repository.count()).toEqual(1);
     });
   });
 
@@ -112,6 +149,7 @@ describe('TxAction', () => {
           hash: 'block1',
         },
         'extractor1',
+        dataSource.manager,
       );
       const records = await repository.find();
       expect(records.length).toEqual(2);
@@ -126,6 +164,32 @@ describe('TxAction', () => {
         expect(element[0].blockId).toEqual('block1');
         expect(element[0].extractor).toEqual('extractor1');
       }
+    });
+
+    /**
+     * @target TxAction.storeTxs should write only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test in a transaction (call `storeTxs`)
+     * - roll back the transaction
+     * @expected
+     * - the tx should exist in the transaction
+     * - the tx should not exist after the rollback
+     */
+    it('should store txs only through the given manager', async () => {
+      await runAndRollback(dataSource, async (manager) => {
+        await action.storeTxs(
+          [sampleTx],
+          { height: 0, hash: 'block1' },
+          'extractor1',
+          manager,
+        );
+        expect(await manager.getRepository(AddressTxsEntity).count()).toEqual(
+          1,
+        );
+      });
+      expect(await repository.count()).toEqual(0);
     });
   });
 

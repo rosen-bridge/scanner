@@ -10,7 +10,9 @@ import {
   SPENT_BOX_TRIM_COUNT_IN_ROUND,
   BoxCleanupConfig,
 } from '../../lib';
-import { block, extractedData, tx } from '../testData';
+import { TestErgoBoxAction } from '../database/actions/abstractErgoBoxAction.mock';
+import { block, block2, extractedData, tx } from '../testData';
+import { createContext, createDatabase, TestBoxEntity } from '../testUtils';
 import {
   createMockedErgoBoxExtractor,
   MockedErgoBoxExtractor,
@@ -65,6 +67,7 @@ describe('AbstractErgoBoxExtractor', () => {
         [extractedData],
         block,
         'TestErgoBoxExtractor',
+        undefined,
       );
       expect(result).toEqual(true);
       expect(triggerCallbacks).toBeCalledWith(CallbackType.Insert, [
@@ -118,6 +121,7 @@ describe('AbstractErgoBoxExtractor', () => {
         ],
         block,
         'TestErgoBoxExtractor',
+        undefined,
       );
       expect(result).toEqual(true);
       expect(triggerCallbacks).toBeCalledWith(CallbackType.Spend, [
@@ -160,6 +164,117 @@ describe('AbstractErgoBoxExtractor', () => {
 
       expect(result).toEqual(false);
       expect(spendSpy).not.toBeCalled();
+    });
+
+    /**
+     * creates an extractor with active cleanup, extracting the first output of
+     * the test tx. the first input of the tx is already stored
+     */
+    const createExtractor = async () => {
+      const dataSource = await createDatabase(true);
+      const extractor = createMockedErgoBoxExtractor({
+        active: true,
+        ergoCleanupThresholdDepth: 0,
+        spentBoxTrimCountInRound: 10,
+      });
+      extractor.actions = new TestErgoBoxAction(dataSource);
+      extractor.hasBoxData = (box) => box.boxId === tx.outputs[0].boxId;
+      extractor.extractBoxData = () => ({
+        identifier: tx.outputs[0].boxId,
+        serialized: 'serialized',
+      });
+      const repository = dataSource.getRepository(TestBoxEntity);
+      const box = {
+        extractor: extractor.getId(),
+        serialized: 'serialized',
+        block: block2.hash,
+        height: 1,
+      };
+      await repository.insert([
+        { ...box, identifier: tx.inputs[0].boxId },
+        {
+          ...box,
+          identifier: 'old-spent-box',
+          spendBlock: block2.hash,
+          spendHeight: 1,
+        },
+      ]);
+      const insertCallback = vitest.fn();
+      const spendCallback = vitest.fn();
+      await extractor.hook(CallbackType.Insert, insertCallback);
+      await extractor.hook(CallbackType.Spend, spendCallback);
+      return {
+        dataSource,
+        extractor,
+        repository,
+        insertCallback,
+        spendCallback,
+      };
+    };
+
+    /**
+     * @target processTransactions should defer callbacks and cleanup until the commit
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a box spent in the tx and an old spent box
+     * - run test (call `processTransactions` with a context)
+     * - run the after commit hooks
+     * @expected
+     * - boxes should be stored and updated, but no callback should be called and
+     *   the old spent box should exist before running the hooks
+     * - callbacks should be called and the old box should be removed after it
+     */
+    it('should defer callbacks and cleanup until the commit', async () => {
+      const {
+        dataSource,
+        extractor,
+        repository,
+        insertCallback,
+        spendCallback,
+      } = await createExtractor();
+      const { ctx, runHooks } = createContext(dataSource.manager);
+
+      const result = await extractor.processTransactions([tx], block, ctx);
+
+      expect(result).toEqual(true);
+      expect(await repository.countBy({ block: block.hash })).toEqual(1);
+      expect(await repository.countBy({ spendBlock: block.hash })).toEqual(1);
+      expect(await repository.countBy({ identifier: 'old-spent-box' })).toEqual(
+        1,
+      );
+      expect(insertCallback).not.toBeCalled();
+      expect(spendCallback).not.toBeCalled();
+
+      await runHooks();
+      expect(insertCallback).toHaveBeenCalledExactlyOnceWith([
+        { identifier: tx.outputs[0].boxId, serialized: 'serialized' },
+      ]);
+      expect(spendCallback).toHaveBeenCalledExactlyOnceWith([
+        { identifier: tx.inputs[0].boxId },
+      ]);
+      expect(await repository.countBy({ identifier: 'old-spent-box' })).toEqual(
+        0,
+      );
+    });
+
+    /**
+     * @target processTransactions should call the callbacks immediately without a context
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a box spent in the tx
+     * - run test (call `processTransactions` without a context)
+     * @expected
+     * - both callbacks should be called
+     */
+    it('should call the callbacks immediately without a context', async () => {
+      const { extractor, insertCallback, spendCallback } =
+        await createExtractor();
+      const result = await extractor.processTransactions([tx], block);
+      expect(result).toEqual(true);
+      expect(insertCallback).toHaveBeenCalledTimes(1);
+      expect(spendCallback).toHaveBeenCalledTimes(1);
     });
   });
   describe('removeOldConfirmedSpentBoxes', () => {
@@ -375,6 +490,7 @@ describe('AbstractErgoBoxExtractor', () => {
         [extractedData],
         block,
         'TestErgoBoxExtractor',
+        undefined,
       );
       expect(spendSpy).toBeCalled();
       await vi.waitFor(() =>

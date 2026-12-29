@@ -1,14 +1,10 @@
 import { DataSource, Repository } from '@rosen-bridge/extended-typeorm';
 
-import {
-  BlockEntity,
-  PROCEED,
-  PROCESSING,
-} from '../../lib/entities/blockEntity';
+import { BlockEntity } from '../../lib/entities/blockEntity';
 import { ExtractorStatusEntity } from '../../lib/entities/extractorStatusEntity';
 import { BlockDbAction } from '../../lib/scanner/action';
-import { createDatabase } from './abstract/abstract.mock';
-import { sampleBlocks1, sampleBlocks2 } from './scannerActionData';
+import { createDatabase, runAndRollback } from './abstract/abstract.mock';
+import { sampleBlocks1, sampleBlocks2, testBlock } from './scannerActionData';
 
 let dataSource: DataSource;
 let action: BlockDbAction;
@@ -32,7 +28,6 @@ describe('action', () => {
           height: index,
           scanner: action.name(),
           hash: `${index}`,
-          status: PROCEED,
           parentHash: `${index - 1}`,
           timestamp: index * 10,
         });
@@ -55,29 +50,6 @@ describe('action', () => {
     });
 
     /**
-     * Test ignore PROCESSING STATUS from blocks
-     * Dependency: some blocks inserted into database
-     * Scenario: call getLastSavedBlock from database
-     * Expected: return last height with status Processing
-     */
-    it('should return latest block and ignore PROCESSING status', async () => {
-      for (let index = 0; index < 10; index++) {
-        await dataSource.getRepository(BlockEntity).insert({
-          height: index,
-          scanner: action.name(),
-          hash: `${index}`,
-          status: index > 5 ? PROCESSING : PROCEED,
-          parentHash: `${index - 1}`,
-          timestamp: index * 10,
-        });
-      }
-      const block = await action.getLastSavedBlock();
-      expect(block).toBeDefined();
-      const height = block ? block.height : -1;
-      expect(height).toEqual(5);
-    });
-
-    /**
      * Test ignore other scanner blocks
      * Dependency: some blocks inserted into database
      * Scenario: call getLastSavedBlock from database
@@ -89,7 +61,6 @@ describe('action', () => {
           height: index,
           scanner: index <= 5 ? action.name() : 'anotherOne',
           hash: `${index}`,
-          status: PROCEED,
           parentHash: `${index - 1}`,
           timestamp: index * 10,
         });
@@ -114,35 +85,12 @@ describe('action', () => {
           height: index,
           scanner: action.name(),
           hash: `${index}`,
-          status: PROCEED,
           parentHash: `${index - 1}`,
           timestamp: index * 10,
         });
       }
       const blocks = await action.getLastSavedBlocks(2, 5);
       expect(blocks.map((item) => item.height)).toEqual([8, 7, 6, 5, 4]);
-    });
-
-    /**
-     * Test ignore PROCESSING STATUS from blocks
-     * Dependency: some blocks inserted into database
-     * Scenario: Insert 10 blocks 5 with processing status and 5 with proceed status
-     *           into database then call getLastSavedBlocks with skip=2 and count=5
-     * Expected: must return block for heights [3-1]
-     */
-    it('should return latest blocks and ignore PROCESSING status', async () => {
-      for (let index = 0; index < 10; index++) {
-        await dataSource.getRepository(BlockEntity).insert({
-          height: index,
-          scanner: action.name(),
-          hash: `${index}`,
-          status: index > 5 ? PROCESSING : PROCEED,
-          parentHash: `${index - 1}`,
-          timestamp: index * 10,
-        });
-      }
-      const blocks = await action.getLastSavedBlocks(2, 5);
-      expect(blocks.map((item) => item.height)).toEqual([3, 2, 1, 0]);
     });
 
     /**
@@ -158,7 +106,6 @@ describe('action', () => {
           height: index,
           scanner: index <= 5 ? action.name() : 'anotherOne',
           hash: `${index}`,
-          status: PROCEED,
           parentHash: `${index - 1}`,
           timestamp: index * 10,
         });
@@ -181,7 +128,6 @@ describe('action', () => {
           height: index,
           scanner: action.name(),
           hash: `${index}`,
-          status: PROCEED,
           parentHash: `${index - 1}`,
           timestamp: index * 10,
         });
@@ -204,29 +150,6 @@ describe('action', () => {
     });
 
     /**
-     * Test ignore PROCESSING STATUS from blocks
-     * Dependency: some blocks inserted into database
-     * Scenario: call getFirstSavedBlock from database
-     * Expected: return last height with status Processing
-     */
-    it('should return first block and ignore PROCESSING status', async () => {
-      for (let index = 0; index < 10; index++) {
-        await dataSource.getRepository(BlockEntity).insert({
-          height: index,
-          scanner: action.name(),
-          hash: `${index}`,
-          status: index > 5 ? PROCEED : PROCESSING,
-          parentHash: `${index - 1}`,
-          timestamp: index * 10,
-        });
-      }
-      const block = await action.getFirstSavedBlock();
-      expect(block).toBeDefined();
-      const height = block ? block.height : -1;
-      expect(height).toEqual(6);
-    });
-
-    /**
      * Test ignore other scanner blocks
      * Dependency: some blocks inserted into database
      * Scenario: call getFirstSavedBlock from database
@@ -238,7 +161,6 @@ describe('action', () => {
           height: index,
           scanner: index <= 5 ? 'anotherOne' : action.name(),
           hash: `${index}`,
-          status: PROCEED,
           parentHash: `${index - 1}`,
           timestamp: index * 10,
         });
@@ -264,39 +186,17 @@ describe('action', () => {
         height: 123,
         scanner: action.name(),
         hash: hash,
-        status: PROCEED,
         parentHash: ` `,
         timestamp: 123,
       });
-      const block = await action.getBlockAtHeight(123, PROCEED);
+      const block = await action.getBlockAtHeight(123);
       expect(block ? block.hash : '').toEqual(hash);
     });
 
     /**
-     * Test getBlockAtHeight must return undefined if status different
+     * Test getBlockAtHeight must return undefined if scanner name is different
      * Dependency: Nothing
-     * Scenario: Insert one block into database with status PROCEED. then call expected block
-     * Expected: Must return undefined
-     */
-    it('should return undefined when calling getBlockAtHeight with different status', async () => {
-      const hash =
-        '27143b3ad6607ca59fc6b5208318feb882a96d999c6ef761147dbedb4caa3c94';
-      await dataSource.getRepository(BlockEntity).insert({
-        height: 123,
-        scanner: action.name(),
-        hash: hash,
-        status: PROCEED,
-        parentHash: ` `,
-        timestamp: 123,
-      });
-      const block = await action.getBlockAtHeight(123, PROCESSING);
-      expect(block).toBeUndefined();
-    });
-
-    /**
-     * Test getBlockAtHeight must return undefined if status different
-     * Dependency: Nothing
-     * Scenario: Insert one block into database with status PROCEED. then call expected block
+     * Scenario: Insert one block of another scanner into database. then call expected block
      * Expected: Must return undefined
      */
     it('should return undefined when calling getBlockAtHeight with different scanner name', async () => {
@@ -306,11 +206,10 @@ describe('action', () => {
         height: 123,
         scanner: 'anotherScanner',
         hash: hash,
-        status: PROCEED,
         parentHash: ` `,
         timestamp: 123,
       });
-      const block = await action.getBlockAtHeight(123, PROCEED);
+      const block = await action.getBlockAtHeight(123);
       expect(block).toBeUndefined();
     });
   });
@@ -329,39 +228,17 @@ describe('action', () => {
         height: 123,
         scanner: action.name(),
         hash: hash,
-        status: PROCEED,
         parentHash: ` `,
         timestamp: 123,
       });
-      const block = await action.getBlockWithHash(hash, PROCEED);
+      const block = await action.getBlockWithHash(hash);
       expect(block ? block.height : 0).toEqual(123);
     });
 
     /**
-     * Test getBlockWithHash must return undefined if status different
+     * Test getBlockWithHash must return undefined if scanner name is different
      * Dependency: Nothing
-     * Scenario: Insert one block into database with status PROCEED. then call expected block
-     * Expected: Must return undefined
-     */
-    it('should return undefined when calling getBlockWithHash with different status', async () => {
-      const hash =
-        '27143b3ad6607ca59fc6b5208318feb882a96d999c6ef761147dbedb4caa3c94';
-      await dataSource.getRepository(BlockEntity).insert({
-        height: 123,
-        scanner: action.name(),
-        hash: hash,
-        status: PROCEED,
-        parentHash: ` `,
-        timestamp: 123,
-      });
-      const block = await action.getBlockWithHash(hash, PROCESSING);
-      expect(block).toBeNull();
-    });
-
-    /**
-     * Test getBlockWithHash must return undefined if status different
-     * Dependency: Nothing
-     * Scenario: Insert one block into database with status PROCEED. then call expected block
+     * Scenario: Insert one block of another scanner into database. then call expected block
      * Expected: Must return undefined
      */
     it('should return undefined when calling getBlockWithHash with different scanner name', async () => {
@@ -371,11 +248,10 @@ describe('action', () => {
         height: 123,
         scanner: 'anotherScanner',
         hash: hash,
-        status: PROCEED,
         parentHash: ` `,
         timestamp: 123,
       });
-      const block = await action.getBlockWithHash(hash, PROCEED);
+      const block = await action.getBlockWithHash(hash);
       expect(block).toBeNull();
     });
   });
@@ -396,7 +272,6 @@ describe('action', () => {
           height: index,
           scanner: action.name(),
           hash: `hash${index - 1}`,
-          status: PROCEED,
           parentHash: `hash${index - 1}`,
           timestamp: 123,
         });
@@ -404,7 +279,6 @@ describe('action', () => {
           height: index,
           scanner: 'Second Scanner',
           hash: `hash${index - 1}`,
-          status: PROCEED,
           parentHash: `hash${index - 1}`,
           timestamp: 123,
         });
@@ -421,173 +295,316 @@ describe('action', () => {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
       ]);
     });
+
+    /**
+     * @target removeBlocksFromHeight should be rolled back with the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a block
+     * - run test in a transaction (call `removeBlocksFromHeight`)
+     * - roll back the transaction
+     * @expected
+     * - the block should not exist in the transaction
+     * - the block should exist after the rollback
+     */
+    it('should be rolled back with the given manager', async () => {
+      await action.saveBlock(testBlock, dataSource.manager);
+      await runAndRollback(dataSource, async (manager) => {
+        await action.removeBlocksFromHeight(12, manager);
+        expect(await manager.getRepository(BlockEntity).count()).toEqual(0);
+      });
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(1);
+    });
   });
 
   describe('saveBlock', () => {
     /**
-     * Test insert block into database
-     * Dependency: Nothing
-     * Scenario: call save block.
-     * Expected: new block must inserted into database
+     * @target saveBlock should insert new block into database
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test (call `saveBlock`)
+     * @expected
+     * - should return the inserted block
+     * - the block should exist in database
      */
     it('should insert new block into database', async () => {
-      const block = {
-        height: 12,
-        hash: 'blockhash',
-        parentHash: 'parenthash',
-        timestamp: 10,
-      };
-      const res = await action.saveBlock(block);
-      expect((res as BlockEntity).hash).toEqual('blockhash');
-      expect((res as BlockEntity).parentHash).toEqual('parenthash');
-      expect((res as BlockEntity).status).toEqual(PROCESSING);
-      expect((res as BlockEntity).height).toEqual(12);
-      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(1);
+      const res = await action.saveBlock(testBlock, dataSource.manager);
+      expect(res).toMatchObject({ ...testBlock, scanner: action.name() });
+      expect(await dataSource.getRepository(BlockEntity).find()).toEqual([res]);
     });
+
     /**
-     * Test update block if exists in database
-     * Dependency: Nothing
-     * Scenario: call save block.
-     * Expected: existing block must update
+     * @target saveBlock should be rolled back with the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test in a transaction (call `saveBlock`)
+     * - roll back the transaction
+     * @expected
+     * - the block should not exist in database
      */
-    it('should update existing block', async () => {
-      const block = {
-        height: 12,
-        hash: 'blockhash',
-        parentHash: 'parenthash',
-        timestamp: 10,
-      };
-      const repository = dataSource.getRepository(BlockEntity);
-      await repository.insert({
-        height: 12,
-        hash: 'blockhashOld',
-        parentHash: 'parentHashOld',
-        scanner: action.name(),
-        status: PROCEED,
-        timestamp: 10,
-      });
-      const res = await action.saveBlock(block);
-      expect((res as BlockEntity).parentHash).toEqual('parenthash');
-      expect((res as BlockEntity).height).toEqual(12);
-      expect((res as BlockEntity).status).toEqual(PROCESSING);
-      expect((res as BlockEntity).hash).toEqual('blockhash');
-      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(1);
+    it('should be rolled back with the given manager', async () => {
+      await runAndRollback(dataSource, (manager) =>
+        action.saveBlock(testBlock, manager),
+      );
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(0);
+    });
+
+    /**
+     * @target saveBlock should throw when a block is already stored at the same height
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a block
+     * - run test (call `saveBlock` with another block at the same height)
+     * @expected
+     * - should throw
+     * - the first block should remain unchanged
+     */
+    it('should throw when a block is already stored at the same height', async () => {
+      await action.saveBlock(testBlock, dataSource.manager);
+      await expect(
+        action.saveBlock(
+          { ...testBlock, hash: 'otherHash', parentHash: 'otherParent' },
+          dataSource.manager,
+        ),
+      ).rejects.toThrow();
+      const blocks = await dataSource.getRepository(BlockEntity).find();
+      expect(blocks.map((block) => block.hash)).toEqual([testBlock.hash]);
     });
   });
 
-  describe('updateBlockStatus', () => {
+  describe('updateExtractorsStatus', () => {
     /**
-     * Test changing one block status
-     * Dependency: Nothing
-     * Scenario: create processing block into database.
-     *           then call updateBlockStatus
-     * Expected: must update db instance status to proceed
+     * @target updateExtractorsStatus should update only the specified extractors of the scanner
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert status of two extractors and one extractor of another scanner
+     * - run test (call `updateExtractorsStatus` for the first one)
+     * @expected
+     * - only status of the first extractor should be updated
      */
-    it('should change status for block when calling updateBlockStatus', async () => {
-      const repository = dataSource.getRepository(BlockEntity);
-      await repository.insert({
-        height: 12,
-        hash: 'blockhashOld',
-        parentHash: 'parentHashOld',
-        scanner: action.name(),
-        status: PROCESSING,
-        timestamp: 10,
-      });
-      await action.updateBlockStatus(12, 'blockhashOld', ['extractorId']);
-      const instances = await repository.find();
-      expect(instances.length).toEqual(1);
-      expect(instances[0].status).toEqual(PROCEED);
+    it('should update only the specified extractors of the scanner', async () => {
+      const repository = dataSource.getRepository(ExtractorStatusEntity);
+      const status = { updateHeight: 11, updateBlockHash: 'parenthash' };
+      await repository.insert([
+        { scannerId: action.name(), extractorId: 'ext1', ...status },
+        { scannerId: action.name(), extractorId: 'ext2', ...status },
+        { scannerId: 'other', extractorId: 'ext1', ...status },
+      ]);
+      await action.updateExtractorsStatus(
+        12,
+        'blockhash',
+        ['ext1'],
+        dataSource.manager,
+      );
+      expect(await repository.findBy({ updateHeight: 12 })).toEqual([
+        {
+          scannerId: action.name(),
+          extractorId: 'ext1',
+          updateHeight: 12,
+          updateBlockHash: 'blockhash',
+        },
+      ]);
+      expect(await repository.countBy(status)).toEqual(2);
     });
 
     /**
-     * @target updateBlockStatus should increase the initialization height in registered extractors
+     * @target updateExtractorsStatus should be rolled back with the given manager
      * @dependencies
+     * - database
      * @scenario
-     * - insert mocked block and extractor status to db
-     * - run test
+     * - insert status of an extractor
+     * - run test in a transaction (call `updateExtractorsStatus`)
+     * - roll back the transaction
      * @expected
-     * - update the extractor status to the latest processed block
+     * - the status should remain unchanged
      */
-    it('should increase the initialization height in registered extractors', async () => {
-      const repository = dataSource.getRepository(BlockEntity);
-      const esRepository = dataSource.getRepository(ExtractorStatusEntity);
-      await repository.insert({
-        height: 12,
-        hash: 'blockhashOld',
-        parentHash: 'parentHashOld',
-        scanner: action.name(),
-        status: PROCESSING,
-        timestamp: 10,
-      });
-      await esRepository.insert({
-        scannerId: action.name(),
-        extractorId: 'extractorId',
-        updateHeight: 11,
-        updateBlockHash: 'blockHash',
-      });
-      await action.updateBlockStatus(12, 'blockhashOld', ['extractorId']);
-      const esInstances = await esRepository.find();
-      expect(esInstances.length).toEqual(1);
-      expect(esInstances[0].updateHeight).toEqual(12);
-      expect(esInstances[0].updateBlockHash).toEqual('blockhashOld');
+    it('should be rolled back with the given manager', async () => {
+      await action.updateOrInsertExtractorStatus('ext1', 11, 'parenthash');
+      await runAndRollback(dataSource, (manager) =>
+        action.updateExtractorsStatus(12, 'blockhash', ['ext1'], manager),
+      );
+      const [status] = await action.getExtractorsStatus(['ext1']);
+      expect(status.updateHeight).toEqual(11);
+      expect(status.updateBlockHash).toEqual('parenthash');
     });
   });
 
-  describe('revertBlockStatus', () => {
+  describe('revertExtractorsStatus', () => {
     /**
-     * Test changing one block status
-     * Dependency: Nothing
-     * Scenario: create proceed block into database.
-     *           then call revertBlockStatus
-     * Expected: must update db instance status to proceed
+     * @target revertExtractorsStatus should set the status to the parent block
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert status of an extractor
+     * - run test (call `revertExtractorsStatus`)
+     * @expected
+     * - the status should point to the parent block
      */
-    it('should change status for block when calling revertBlockStatus', async () => {
-      const repository = dataSource.getRepository(BlockEntity);
-      await repository.insert({
-        height: 12,
-        hash: 'blockhashOld',
-        parentHash: 'parentHashOld',
-        scanner: action.name(),
-        status: PROCEED,
-        timestamp: 10,
-      });
-      await action.revertBlockStatus(12, 'parentHashOld', ['extractorId']);
-      const instances = await repository.find();
-      expect(instances.length).toEqual(1);
-      expect(instances[0].status).toEqual(PROCESSING);
+    it('should set the status to the parent block', async () => {
+      await action.updateOrInsertExtractorStatus('ext1', 12, 'blockhash');
+      await action.revertExtractorsStatus(
+        12,
+        'parenthash',
+        ['ext1'],
+        dataSource.manager,
+      );
+      const [status] = await action.getExtractorsStatus(['ext1']);
+      expect(status.updateHeight).toEqual(11);
+      expect(status.updateBlockHash).toEqual('parenthash');
     });
 
     /**
-     * @target revertBlockStatus should decrease the initialization height in registered extractors
+     * @target revertExtractorsStatus should be rolled back with the given manager
      * @dependencies
+     * - database
      * @scenario
-     * - insert mocked block and extractor status to db
-     * - run test
+     * - insert status of an extractor
+     * - run test in a transaction (call `revertExtractorsStatus`)
+     * - roll back the transaction
      * @expected
-     * - revert the extractor status to the previous block
+     * - the status should remain unchanged
      */
-    it('should decrease the initialization height in registered extractors', async () => {
-      const repository = dataSource.getRepository(BlockEntity);
-      const esRepository = dataSource.getRepository(ExtractorStatusEntity);
-      await repository.insert({
-        height: 12,
-        hash: 'blockhashOld',
-        parentHash: 'parentHashOld',
-        scanner: action.name(),
-        status: PROCEED,
-        timestamp: 10,
+    it('should be rolled back with the given manager', async () => {
+      await action.updateOrInsertExtractorStatus('ext1', 12, 'blockhash');
+      await runAndRollback(dataSource, (manager) =>
+        action.revertExtractorsStatus(12, 'parenthash', ['ext1'], manager),
+      );
+      const [status] = await action.getExtractorsStatus(['ext1']);
+      expect(status.updateHeight).toEqual(12);
+      expect(status.updateBlockHash).toEqual('blockhash');
+    });
+  });
+
+  describe('runInBlockTransaction', () => {
+    /**
+     * @target runInBlockTransaction should commit and then run the hooks in order
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test with a function that saves a block and registers two hooks
+     * @expected
+     * - should return result of the function
+     * - no hook should run before the end of the function
+     * - hooks should run once, in registration order, after the commit
+     * - the runner should be released
+     */
+    it('should commit and then run the hooks in order', async () => {
+      const runner = dataSource.createQueryRunner();
+      const releaseSpy = vi.spyOn(runner, 'release');
+      const calls: string[] = [];
+      const res = await action.runInBlockTransaction(async (ctx) => {
+        const block = await action.saveBlock(testBlock, ctx.manager);
+        ctx.afterCommit(async () => {
+          expect(runner.isTransactionActive).toEqual(false);
+          calls.push('first');
+        });
+        ctx.afterCommit(() => {
+          calls.push('second');
+        });
+        calls.push('end');
+        return block;
       });
-      await esRepository.insert({
-        scannerId: action.name(),
-        extractorId: 'extractorId',
-        updateHeight: 12,
-        updateBlockHash: 'blockHash',
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+      expect(res).toMatchObject(testBlock);
+      expect(calls).toEqual(['end', 'first', 'second']);
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(1);
+    });
+
+    /**
+     * @target runInBlockTransaction should roll back and drop the hooks when the function returns false
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test with a function that saves a block, registers a hook and
+     *   returns false
+     * @expected
+     * - should return false
+     * - the block should not be stored and the hook should not run
+     * - the runner should be released
+     */
+    it('should roll back and drop the hooks when the function returns false', async () => {
+      const releaseSpy = vi.spyOn(dataSource.createQueryRunner(), 'release');
+      const hook = vi.fn();
+      const res = await action.runInBlockTransaction(async (ctx) => {
+        await action.saveBlock(testBlock, ctx.manager);
+        ctx.afterCommit(hook);
+        return false;
       });
-      await action.revertBlockStatus(12, 'parentHashOld', ['extractorId']);
-      const esInstances = await esRepository.find();
-      expect(esInstances.length).toEqual(1);
-      expect(esInstances[0].updateHeight).toEqual(11);
-      expect(esInstances[0].updateBlockHash).toEqual('parentHashOld');
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+      expect(res).toEqual(false);
+      expect(hook).not.toHaveBeenCalled();
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(0);
+    });
+
+    /**
+     * @target runInBlockTransaction should roll back, drop the hooks and rethrow when the function throws
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test with a function that saves a block, registers a hook and throws
+     * - run it again with a successful function
+     * @expected
+     * - should throw the same error
+     * - the block should not be stored and the hook should not run
+     * - the runner should be released
+     * - the second run should store the block
+     */
+    it('should roll back, drop the hooks and rethrow when the function throws', async () => {
+      const releaseSpy = vi.spyOn(dataSource.createQueryRunner(), 'release');
+      const hook = vi.fn();
+      await expect(
+        action.runInBlockTransaction(async (ctx) => {
+          await action.saveBlock(testBlock, ctx.manager);
+          ctx.afterCommit(hook);
+          throw Error('failed');
+        }),
+      ).rejects.toThrow('failed');
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+      expect(hook).not.toHaveBeenCalled();
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(0);
+
+      await action.runInBlockTransaction((ctx) =>
+        action.saveBlock(testBlock, ctx.manager),
+      );
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(1);
+    });
+
+    /**
+     * @target runInBlockTransaction should log error of a hook and run the other hooks
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test with a function that saves a block and registers three hooks,
+     *   the first one throwing and the second one rejecting
+     * @expected
+     * - should not throw
+     * - both errors should be logged
+     * - the last hook should run and the block should be stored
+     */
+    it('should log error of a hook and run the other hooks', async () => {
+      const errorSpy = vi.spyOn(action.logger, 'error');
+      const hook = vi.fn();
+      await action.runInBlockTransaction(async (ctx) => {
+        ctx.afterCommit(() => {
+          throw Error('sync hook error');
+        });
+        ctx.afterCommit(() => Promise.reject(Error('async hook error')));
+        ctx.afterCommit(hook);
+        return await action.saveBlock(testBlock, ctx.manager);
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('sync hook error'),
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('async hook error'),
+      );
+      expect(hook).toHaveBeenCalledTimes(1);
+      expect(await dataSource.getRepository(BlockEntity).count()).toEqual(1);
     });
   });
 

@@ -28,6 +28,7 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
+    "@rosen-bridge/abstract-extractor": "^4.1.0",
     "@rosen-bridge/abstract-logger": "^4.0.0",
     "@rosen-bridge/abstract-observation-extractor": "^3.0.0",
     "@rosen-bridge/bitcoin-scanner": "^2.0.2",

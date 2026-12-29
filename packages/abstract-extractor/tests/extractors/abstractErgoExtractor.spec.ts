@@ -1,10 +1,7 @@
-import {
-  AbstractEntityData,
-  AbstractErgoAction,
-  CallbackType,
-  AbstractErgoEntity,
-} from '../../lib';
+import { CallbackType } from '../../lib';
+import { TestErgoBoxAction } from '../database/actions/abstractErgoBoxAction.mock';
 import { block } from '../testData';
+import { createContext, createDatabase, TestBoxEntity } from '../testUtils';
 import { MockedErgoExtractor } from './abstractErgoExtractor.mock';
 
 describe('AbstractErgoExtractor', () => {
@@ -12,37 +9,57 @@ describe('AbstractErgoExtractor', () => {
     /**
      * @target forkBlock should remove all data extracted from the specified block
      * @dependencies
-     * - db actions
-     * - triggerCallbacks
+     * - database
      * @scenario
-     * - mock extractor
-     * - spy `deleteBlockData`
+     * - insert a box created in the block and a box spent in it
+     * - hook callbacks for delete and update
      * - run test (call `forkBlock`)
+     * - run the after commit hooks
      * @expected
-     * - to call `deleteBlockData` for the specific box
-     * - to trigger `DELETE` callbacks for the deleted box
-     * - to trigger `UPDATE` callbacks for the spent box
+     * - the created box should be removed and the spent one should be unspent
+     * - no callback should be called before running the hooks
+     * - `DELETE` callback should be called for the created box
+     * - `UPDATE` callback should be called for the spent box
      */
     it('should remove all data extracted from the specified block', async () => {
+      const dataSource = await createDatabase(true);
+      const repository = dataSource.getRepository(TestBoxEntity);
       const extractor = new MockedErgoExtractor();
-      const removeSpy = vitest.fn().mockResolvedValue({
-        deletedData: [{ identifier: 'box1' }],
-        updatedData: [{ identifier: 'box2' }],
-      });
-      extractor['actions'] = {
-        deleteBlockData: removeSpy,
-      } as unknown as AbstractErgoAction<
-        AbstractEntityData,
-        AbstractErgoEntity
-      >;
-      const triggerCallbackSpy = vitest.fn().mockClear();
-      extractor['triggerCallbacks'] = triggerCallbackSpy;
-      await extractor.forkBlock(block.hash);
-      expect(removeSpy).toBeCalledWith(block.hash, 'TestErgoExtractor');
-      expect(triggerCallbackSpy).toBeCalledWith(CallbackType.Delete, [
-        { identifier: 'box1' },
+      extractor.actions = new TestErgoBoxAction(dataSource);
+      const box = {
+        extractor: extractor.getId(),
+        serialized: 'serialized',
+        height: 1,
+      };
+      await repository.insert([
+        { ...box, identifier: 'box1', block: block.hash },
+        {
+          ...box,
+          identifier: 'box2',
+          block: 'other-block',
+          spendBlock: block.hash,
+        },
       ]);
-      expect(triggerCallbackSpy).toBeCalledWith(CallbackType.Update, [
+      const deleteCallback = vitest.fn();
+      const updateCallback = vitest.fn();
+      await extractor.hook(CallbackType.Delete, deleteCallback);
+      await extractor.hook(CallbackType.Update, updateCallback);
+      const { ctx, runHooks } = createContext(dataSource.manager);
+
+      await extractor.forkBlock(block.hash, ctx);
+
+      const rows = await repository.find();
+      expect(rows.map((row) => [row.identifier, row.spendBlock])).toEqual([
+        ['box2', null],
+      ]);
+      expect(deleteCallback).not.toBeCalled();
+      expect(updateCallback).not.toBeCalled();
+
+      await runHooks();
+      expect(deleteCallback).toHaveBeenCalledExactlyOnceWith([
+        { identifier: 'box1', serialized: 'serialized' },
+      ]);
+      expect(updateCallback).toHaveBeenCalledExactlyOnceWith([
         { identifier: 'box2' },
       ]);
     });

@@ -1,5 +1,6 @@
 import { blake2b } from 'blakejs';
 
+import { BlockTransactionContext } from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger } from '@rosen-bridge/abstract-logger';
 import {
   AbstractObservationExtractor,
@@ -33,16 +34,17 @@ export abstract class BitcoinRunesAbstractObservationExtractor<
   }
 
   /**
-   * gets block id and transactions corresponding to the block and saves if they are valid rosen
-   * transactions and in case of success return true and in case of failure returns false
-   * additionally, if it fails due to unexpected reasons such as network issues, it re-throws the error
+   * extracts observations of the valid rosen transactions of the block, using the
+   * runes data fetched from the network
+   * if it fails due to unexpected reasons such as network issues, it re-throws the error
    * @param txs
    * @param block
+   * @returns extracted observations
    */
-  processTransactions = async (
+  prepareBlock = async (
     txs: Array<TransactionType>,
     block: BlockInfo,
-  ): Promise<boolean> => {
+  ): Promise<Array<ExtractedObservation>> => {
     const observations: Array<ExtractedObservation> = [];
     for (const transaction of txs) {
       const data = this.extractor.get(transaction);
@@ -119,6 +121,29 @@ export abstract class BitcoinRunesAbstractObservationExtractor<
         rawData: data.rawData,
       });
     }
-    return this.actions.storeObservations(observations, block, this.getId());
+    return observations;
+  };
+
+  /**
+   * stores the observations extracted in `prepareBlock`
+   * @param txs
+   * @param block
+   * @param ctx block transaction context
+   */
+  processTransactions = async (
+    txs: Array<TransactionType>,
+    block: BlockInfo,
+    ctx: BlockTransactionContext,
+  ): Promise<boolean> => {
+    const observations = this.getPreparedData(
+      block,
+      ctx,
+    ) as Array<ExtractedObservation>;
+    return this.actions.storeObservations(
+      observations,
+      block,
+      this.getId(),
+      ctx.manager,
+    );
   };
 }

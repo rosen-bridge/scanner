@@ -26,10 +26,14 @@ describe('CardanoOgmiosTxIdExtractor', () => {
       );
       const repository = dataSource.getRepository(TxIdEntity);
       await repository.createQueryBuilder().delete().execute();
-      await extractor.processTransactions(txs, {
-        height: 0,
-        hash: 'block 1',
-      });
+      await extractor.processTransactions(
+        txs,
+        {
+          height: 0,
+          hash: 'block 1',
+        },
+        { manager: dataSource.manager, afterCommit: vi.fn() },
+      );
       const elements = await repository.find();
       const txIds = [
         '7d1ae0c3fc6748fdb5c12bd6446d68637d14fe720624a8f1dc57395697e6e4ff',

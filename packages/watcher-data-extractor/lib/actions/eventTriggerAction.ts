@@ -7,7 +7,7 @@ import {
   SpendInfo,
 } from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger } from '@rosen-bridge/abstract-logger';
-import { DataSource, In } from '@rosen-bridge/extended-typeorm';
+import { DataSource, EntityManager, In } from '@rosen-bridge/extended-typeorm';
 import { BlockInfo } from '@rosen-bridge/scanner-interfaces';
 
 import EventTriggerEntity from '../entities/eventTriggerEntity';
@@ -89,20 +89,25 @@ class EventTriggerAction extends AbstractErgoBoxAction<
    * update spending information of stored event triggers
    * and set result and paymentTxId of the event
    * chunk spendInfos to prevent large database queries
-   * @param spendInfArray
+   * @param spendInfoArray
    * @param block
    * @param extractorId
+   * @param manager entity manager of the block transaction, if there is any
    * @returns spent box ids
    */
   spendBoxes = async (
     spendInfoArray: Array<SpendInfo>,
     block: BlockInfo,
     extractorId: string,
+    manager: EntityManager | undefined,
   ): Promise<EntityInfo[]> => {
+    const repository = manager
+      ? manager.getRepository(EventTriggerEntity)
+      : this.repository;
     const spentData = [];
     const spendInfoChunks = chunk(spendInfoArray, DB_CHUNK_SIZE);
     for (const spendInfoChunk of spendInfoChunks) {
-      const spentTriggers = await this.repository.findBy({
+      const spentTriggers = await repository.findBy({
         identifier: In(spendInfoChunk.map((spendInfo) => spendInfo.boxId)),
         extractor: extractorId,
       });
@@ -117,7 +122,7 @@ class EventTriggerAction extends AbstractErgoBoxAction<
             )}`,
           );
         }
-        await this.repository.update(
+        await repository.update(
           { identifier: spendInfo.boxId, extractor: extractorId },
           {
             spendBlock: block.hash,

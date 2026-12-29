@@ -46,7 +46,8 @@ describe('AbstractRawDataProvider', () => {
   beforeEach<TestInterface>(async (context) => {
     context.dataSource = await createDatabase();
     context.extractor = {
-      processTransactions: vi.fn(),
+      prepareBlock: vi.fn(),
+      processTransactions: vi.fn().mockResolvedValue(true),
       getId: () => 'mocked-extractor-id',
     } as unknown as CardanoKoiosObservationExtractor;
     context.provider = new TestRawDataProvider(
@@ -252,5 +253,94 @@ describe('AbstractRawDataProvider', () => {
       );
       expect(result).toBeFalsy();
     });
+
+    /**
+     * @target should pass the prepared data and store through the transaction
+     * @dependencies
+     * - database
+     * @scenario
+     * - mock extractor.prepareBlock to return test data and record whether a transaction is open
+     * - mock extractor.processTransactions to update rawData with the given manager
+     * - call processObservation with a valid observation
+     * @expected
+     * - result should be true
+     * - the block should be prepared before the transaction is opened
+     * - rawData should be the prepared data
+     */
+    it<TestInterface>('should pass the prepared data and store through the transaction', async ({
+      dataSource,
+      observationRepository,
+      provider,
+    }) => {
+      const runnerSpy = vi.spyOn(dataSource, 'createQueryRunner');
+      let runnersBeforePrepare = -1;
+      provider['extractor']['prepareBlock'] = vi.fn(async () => {
+        runnersBeforePrepare = runnerSpy.mock.calls.length;
+        return 'prepared-raw-data';
+      });
+      const observation = (await observationRepository.find())[0];
+      runnerSpy.mockClear();
+      provider['extractor']['processTransactions'] = async (
+        txs,
+        block,
+        ctx,
+      ) => {
+        expect(ctx.manager.queryRunner?.isTransactionActive).toEqual(true);
+        await ctx.manager
+          .getRepository(ObservationEntity)
+          .update({ id: observation.id }, { rawData: ctx.prepared as string });
+        return true;
+      };
+
+      const result = await provider['processObservation'](observation);
+
+      expect(result).toEqual(true);
+      expect(runnersBeforePrepare).toEqual(0);
+      expect(
+        (await observationRepository.findOneBy({ id: observation.id }))
+          ?.rawData,
+      ).toEqual('prepared-raw-data');
+    });
+
+    /**
+     * @target should return false and roll back when the extractor fails after a write
+     * @dependencies
+     * - database
+     * @scenario
+     * - mock extractor.processTransactions to update rawData and then reject or return false
+     * - call processObservation with a valid observation
+     * @expected
+     * - result should be false
+     * - rawData should be unchanged
+     */
+    it.for([
+      { title: 'rejects', reject: true },
+      { title: 'returns false', reject: false },
+    ])(
+      'should return false and roll back when the extractor $title after a write',
+      async ({ reject }, context) => {
+        const { observationRepository, provider } =
+          context as unknown as TestInterface;
+        const observation = (await observationRepository.find())[0];
+        provider['extractor']['processTransactions'] = async (
+          txs,
+          block,
+          ctx,
+        ) => {
+          await ctx.manager
+            .getRepository(ObservationEntity)
+            .update({ id: observation.id }, { rawData: 'partial' });
+          if (reject) throw new Error('Mocked Error');
+          return false;
+        };
+
+        const result = await provider['processObservation'](observation);
+
+        expect(result).toEqual(false);
+        expect(
+          await observationRepository.findOneBy({ id: observation.id }),
+        ).toEqual(observation);
+      },
+    );
   });
 });

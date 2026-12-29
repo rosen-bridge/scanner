@@ -119,6 +119,7 @@ export class ErgoBoxInitializer<
           blockRecords,
           block,
           this.extractorId,
+          undefined,
         );
       }
     } finally {

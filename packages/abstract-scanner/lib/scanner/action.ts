@@ -1,18 +1,21 @@
 import { uniqueId } from 'lodash-es';
 
+import { BlockTransactionContext } from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import {
   DataSource,
   DeleteResult,
+  EntityManager,
   MoreThanOrEqual,
   Repository,
   In,
   ObjectLiteral,
+  QueryRunner,
   SelectQueryBuilder,
 } from '@rosen-bridge/extended-typeorm';
 import { Block } from '@rosen-bridge/scanner-interfaces';
 
-import { BlockEntity, PROCEED, PROCESSING } from '../entities/blockEntity';
+import { BlockEntity } from '../entities/blockEntity';
 import { ExtractorStatusEntity } from '../entities/extractorStatusEntity';
 
 export class BlockDbAction {
@@ -44,7 +47,7 @@ export class BlockDbAction {
    */
   getLastSavedBlock = async (): Promise<BlockEntity | undefined> => {
     const lastBlock = await this.blockRepository.find({
-      where: { status: PROCEED, scanner: this.name() },
+      where: { scanner: this.name() },
       order: { height: 'DESC' },
       take: 1,
     });
@@ -65,7 +68,7 @@ export class BlockDbAction {
     count: number,
   ): Promise<Array<BlockEntity>> => {
     return await this.blockRepository.find({
-      where: { status: PROCEED, scanner: this.name() },
+      where: { scanner: this.name() },
       order: { height: 'DESC' },
       skip: skip,
       take: count,
@@ -78,7 +81,7 @@ export class BlockDbAction {
    */
   getFirstSavedBlock = async (): Promise<BlockEntity | undefined> => {
     const lastBlock = await this.blockRepository.find({
-      where: { status: PROCEED, scanner: this.name() },
+      where: { scanner: this.name() },
       order: { height: 'ASC' },
       take: 1,
     });
@@ -92,15 +95,12 @@ export class BlockDbAction {
   /**
    * get block hash and height
    * @param height
-   * @param status
    * @return Promise<BlockEntity|undefined>
    */
   getBlockAtHeight = async (
     height: number,
-    status: string = PROCEED,
   ): Promise<BlockEntity | undefined> => {
     const block = await this.blockRepository.findOneBy({
-      status: status,
       height: height,
       scanner: this.name(),
     });
@@ -114,176 +114,180 @@ export class BlockDbAction {
   /**
    * get block with entered blockhash
    * @param hash
-   * @param status
    */
-  getBlockWithHash = async (hash: string, status: string = PROCEED) => {
+  getBlockWithHash = async (hash: string) => {
     return this.blockRepository.findOneBy({
       hash: hash,
-      status: status,
       scanner: this.name(),
     });
   };
 
   /**
+   * run the function in a single database transaction
+   * - if it succeeds, commit the transaction and then run the functions
+   *   registered with `afterCommit` in order; their errors are only logged
+   * - if it returns false or throws, roll back the transaction and drop the
+   *   registered functions
+   * @param fn
+   * @returns result of the function
+   * @throws error of the function, after the rollback
+   */
+  runInBlockTransaction = async <T>(
+    fn: (ctx: BlockTransactionContext) => Promise<T | false>,
+  ): Promise<T | false> => {
+    const hooks: Array<() => void | Promise<void>> = [];
+    let result: T | false;
+    const runner = this.dataSource.createQueryRunner();
+    try {
+      await runner.connect();
+      await runner.startTransaction();
+      try {
+        result = await fn({
+          manager: runner.manager,
+          afterCommit: (hook) => {
+            hooks.push(hook);
+          },
+        });
+        if (result === false) {
+          await runner.rollbackTransaction();
+          return false;
+        }
+        await runner.commitTransaction();
+      } catch (e) {
+        if (runner.isTransactionActive) await this.rollback(runner);
+        throw e;
+      }
+    } finally {
+      await runner.release();
+    }
+    for (const hook of hooks) {
+      try {
+        await hook();
+      } catch (e) {
+        this.logger.error(`An error occurred in an after commit hook: ${e}`);
+        if (e instanceof Error && e.stack) this.logger.error(e.stack);
+      }
+    }
+    return result;
+  };
+
+  /**
+   * roll back the transaction of a failed block
+   * a rollback error is only logged, to not hide the original error
+   * @param runner
+   */
+  private rollback = async (runner: QueryRunner): Promise<void> => {
+    try {
+      await runner.rollbackTransaction();
+    } catch (e) {
+      this.logger.error(`Failed to roll back the block transaction: ${e}`);
+    }
+  };
+
+  /**
    * it deletes every block that more than or equal height
    * @param height
+   * @param manager entity manager of the block transaction, if there is any
    * @return Promise<DeleteResult>
    */
-  removeBlocksFromHeight = async (height: number): Promise<DeleteResult> => {
+  removeBlocksFromHeight = async (
+    height: number,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<DeleteResult> => {
     this.logger.debug(`Removing blocks from height ${height}`);
-    return await this.blockRepository.delete({
+    return await manager.getRepository(BlockEntity).delete({
       height: MoreThanOrEqual(height),
       scanner: this.name(),
     });
   };
 
   /**
-   * store a block into database.
+   * insert a block into database
    * @param block
+   * @param manager entity manager of the block transaction
+   * @returns the inserted block
    */
-  saveBlock = async (block: Block): Promise<BlockEntity | boolean> => {
-    try {
-      const instance = await this.blockRepository.findOneBy({
-        height: block.height,
-        scanner: this.name(),
-      });
-      const date = new Date(block.timestamp * 1000);
-      const blockInfo = {
-        height: block.height,
-        hash: block.hash,
-        parentHash: block.parentHash,
-        status: PROCESSING,
-        scanner: this.name(),
-        extra: block.extra,
-        timestamp: block.timestamp,
-        year: date.getFullYear(),
-        month: date.getMonth() + 1,
-        day: date.getDate(),
-      };
-      if (!instance) {
-        this.logger.debug(
-          `Inserting block with info: ${JSON.stringify(blockInfo)}`,
-        );
-        await this.blockRepository.insert(blockInfo);
-      } else {
-        this.logger.debug(
-          `Updating block with info: ${JSON.stringify(blockInfo)}`,
-        );
-        await this.blockRepository.update(
-          { height: block.height, scanner: this.name() },
-          blockInfo,
-        );
-      }
-      const res = await this.blockRepository.findOneBy({
-        height: block.height,
-        scanner: this.name(),
-      });
-      return res ? res : false;
-    } catch (exp) {
-      this.logger.error(`An error occurred during save new block: ${exp}`);
-      return false;
-    }
+  saveBlock = async (
+    block: Block,
+    manager: EntityManager,
+  ): Promise<BlockEntity> => {
+    const repository = manager.getRepository(BlockEntity);
+    const date = new Date(block.timestamp * 1000);
+    const blockInfo = {
+      height: block.height,
+      hash: block.hash,
+      parentHash: block.parentHash,
+      scanner: this.name(),
+      extra: block.extra,
+      timestamp: block.timestamp,
+      year: date.getFullYear(),
+      month: date.getMonth() + 1,
+      day: date.getDate(),
+    };
+    this.logger.debug(
+      `Inserting block with info: ${JSON.stringify(blockInfo)}`,
+    );
+    await repository.insert(blockInfo);
+    return await repository.findOneByOrFail({
+      height: block.height,
+      scanner: this.name(),
+    });
   };
 
   /**
-   * Update status of a block to proceed
-   * @param height: height of expected block
+   * Update status of the extractors to a processed block
+   * @param height height of the processed block
+   * @param blockHash hash of the processed block
+   * @param extractorIds
+   * @param manager entity manager of the block transaction
    */
-  updateBlockStatus = async (
+  updateExtractorsStatus = async (
     height: number,
     blockHash: string,
     extractorIds: string[],
-  ): Promise<boolean> => {
-    let success = true;
+    manager: EntityManager,
+  ): Promise<void> => {
     this.logger.debug(
-      `Block at height ${height} has been proceed in scanner ${this.name()}, updating status`,
+      `Updating extractors status to block at height ${height} in scanner ${this.name()}`,
+      { extractorIds },
     );
-    const runner = this.dataSource.createQueryRunner();
-    await runner.connect();
-    await runner.startTransaction();
-    try {
-      await runner.manager.getRepository(BlockEntity).update(
-        {
-          height: height,
-          status: PROCESSING,
-          scanner: this.name(),
-        },
-        {
-          status: PROCEED,
-        },
+    await manager
+      .getRepository(ExtractorStatusEntity)
+      .update(
+        { extractorId: In(extractorIds), scannerId: this.name() },
+        { updateHeight: height, updateBlockHash: blockHash },
       );
-
-      this.logger.debug('Updating extractors status', {
-        extractorIds,
-      });
-      await runner.manager
-        .getRepository(ExtractorStatusEntity)
-        .update(
-          { extractorId: In(extractorIds), scannerId: this.name() },
-          { updateHeight: height, updateBlockHash: blockHash },
-        );
-      await runner.commitTransaction();
-    } catch {
-      await runner.rollbackTransaction();
-      success = false;
-    } finally {
-      await runner.release();
-    }
-    return success;
   };
 
   /**
-   * Update status of a block to processing in case of fork
-   * @param height: height of expected block
+   * Revert status of the extractors to the parent of a forked block
+   * @param height height of the forked block
+   * @param parentHash parent hash of the forked block
+   * @param extractorIds
+   * @param manager entity manager of the block transaction
    */
-  revertBlockStatus = async (
+  revertExtractorsStatus = async (
     height: number,
     parentHash: string,
     extractorIds: string[],
-  ): Promise<boolean> => {
-    let success = true;
-    const runner = this.dataSource.createQueryRunner();
-    await runner.connect();
-    await runner.startTransaction();
-    try {
-      this.logger.debug(`Reverting block status at height ${height}`);
-      await runner.manager.getRepository(BlockEntity).update(
-        {
-          height: height,
-          status: PROCEED,
-          scanner: this.name(),
-        },
-        {
-          status: PROCESSING,
-        },
-      );
-
-      this.logger.debug(
-        `Reverting extractors update height to previous block at height ${
-          height - 1
-        }`,
-      );
-      await runner.manager
-        .getRepository(ExtractorStatusEntity)
-        .update(
-          { extractorId: In(extractorIds), scannerId: this.name() },
-          { updateHeight: height - 1, updateBlockHash: parentHash },
-        );
-      await runner.commitTransaction();
-    } catch (e) {
-      this.logger.warn(`An Error occurred while reverting block status: ${e}`);
-      await runner.rollbackTransaction();
-      success = false;
-    } finally {
-      await runner.release();
-    }
-    return success;
+    manager: EntityManager,
+  ): Promise<void> => {
+    this.logger.debug(
+      `Reverting extractors status to previous block at height ${height - 1}`,
+    );
+    await this.updateExtractorsStatus(
+      height - 1,
+      parentHash,
+      extractorIds,
+      manager,
+    );
   };
 
   /**
    * Insert a newly initialized extractor or update an existing extractor status
    * @param extractorId
    * @param height
+   * @param blockHash
    * @returns
    */
   updateOrInsertExtractorStatus = async (

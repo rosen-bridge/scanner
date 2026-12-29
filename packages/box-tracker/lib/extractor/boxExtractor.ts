@@ -1,4 +1,7 @@
-import { AbstractExtractor } from '@rosen-bridge/abstract-extractor';
+import {
+  AbstractExtractor,
+  BlockTransactionContext,
+} from '@rosen-bridge/abstract-extractor';
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import { ObjectLiteral } from '@rosen-bridge/extended-typeorm';
 import {
@@ -50,16 +53,15 @@ export class BoxExtractor extends AbstractExtractor<
   getId = (): string => 'BoxExtractor';
 
   /**
-   * Initializes the extractor by fetching the initial box from the network.
-   * Stores it with its block information if available.
+   * Fetches the initial box from the network if there is no tracked box.
    *
+   * @returns The initial box, or undefined if it is not needed or not found
    */
-  init = async (): Promise<void> => {
+  prepareBlock = async (): Promise<ErgoBox | undefined> => {
+    if (this.boxes.length > 0) return undefined;
     const box = await this.network.getBox();
     this.logger.debug(`Initial box fetched: ${box ? box.boxId : 'none'}`);
-    if (box) {
-      this.boxes.push(box);
-    }
+    return box;
   };
 
   /**
@@ -69,20 +71,25 @@ export class BoxExtractor extends AbstractExtractor<
    * - Removes spent boxes
    * - Removes boxes older than MAX_BOX_HEIGHT
    *
+   * The boxes are updated only after the block transaction is committed.
+   *
    * @param txs - Array of transactions in the block
    * @param block - The current block being processed
+   * @param ctx - The block transaction context, containing the prepared box
    * @returns True if processed successfully, false on failure
    */
   processTransactions = async (
     txs: Array<Transaction>,
     block: BlockInfo,
+    ctx: BlockTransactionContext,
   ): Promise<boolean> => {
     const spentBoxes = new Set<string>();
     let candidateBoxes: ErgoBox[] = [];
     this.logger.debug('processTransactions: start');
     try {
-      if (this.boxes.length === 0) {
-        await this.init();
+      const boxes = [...this.boxes];
+      if (boxes.length === 0 && ctx.prepared) {
+        boxes.push(ctx.prepared as ErgoBox);
       }
       const tracker = generateTracker(this.address, this.tokens);
       this.logger.debug(
@@ -112,13 +119,15 @@ export class BoxExtractor extends AbstractExtractor<
           'ImpossibleBehaviour: more than one candidateBox after filtering',
         );
       }
-      this.boxes.push(...candidateBoxes);
-      this.logger.debug('Boxes updated after push');
-      if (this.boxes.length > MAX_BOX_LENGTH) {
-        this.logger.debug(
-          `remove ${JSON.stringify(this.boxes.splice(0, 1))} from tracked boxes`,
-        );
+      boxes.push(...candidateBoxes);
+      if (boxes.length > MAX_BOX_LENGTH) {
+        const removedBox = boxes.shift();
+        this.logger.debug(`remove box ${removedBox?.boxId} from tracked boxes`);
       }
+      ctx.afterCommit(() => {
+        this.boxes = boxes;
+        this.logger.debug('Boxes updated');
+      });
       this.logger.debug('processTransactions: completed successfully');
 
       return true;
@@ -138,12 +147,19 @@ export class BoxExtractor extends AbstractExtractor<
 
   /**
    * Handles blockchain forks by removing boxes belonging to the forked block hash.
-   * If no boxes remain, it reinitializes the extractor state.
+   * The boxes are updated only after the block transaction is committed.
    *
    * @param  hash - The hash of the forked block.
+   * @param ctx - The block transaction context
    */
-  forkBlock = async (hash: string): Promise<void> => {
-    this.boxes = this.boxes.filter((b) => b.blockId !== hash);
+  forkBlock = async (
+    hash: string,
+    ctx: BlockTransactionContext,
+  ): Promise<void> => {
+    const boxes = this.boxes.filter((b) => b.blockId !== hash);
+    ctx.afterCommit(() => {
+      this.boxes = boxes;
+    });
   };
 
   /**

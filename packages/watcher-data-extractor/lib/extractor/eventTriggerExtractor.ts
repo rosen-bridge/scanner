@@ -3,6 +3,7 @@ import * as wasm from 'ergo-lib-wasm-nodejs';
 
 import {
   AbstractErgoBoxExtractor,
+  BlockTransactionContext,
   CallbackType,
   SpendInfo,
 } from '@rosen-bridge/abstract-extractor';
@@ -174,12 +175,14 @@ class EventTriggerExtractor extends AbstractErgoBoxExtractor<
   /**
    * gets block id and transactions corresponding to the block and saves if they are valid rosen
    *  transactions and in case of success return true and in case of failure returns false
-   * @param block
    * @param txs
+   * @param block
+   * @param ctx block transaction context, missing only in the initialization
    */
   processTransactions = async (
     txs: Array<Transaction>,
     block: BlockInfo,
+    ctx?: BlockTransactionContext,
   ): Promise<boolean> => {
     try {
       const boxes: Array<ExtractedEventTrigger> = [];
@@ -214,20 +217,34 @@ class EventTriggerExtractor extends AbstractErgoBoxExtractor<
           });
       });
       if (boxes.length > 0) {
-        if (!(await this.actions.storeEntities(boxes, block, this.getId()))) {
+        if (
+          !(await this.actions.storeEntities(
+            boxes,
+            block,
+            this.getId(),
+            ctx?.manager,
+          ))
+        ) {
           this.logger.warn(
             `Data insertion failed at height ${block.height} for extractor ${this.id}`,
           );
           return false;
         }
-        this.triggerCallbacks(CallbackType.Insert, boxes);
+        this.runAfterCommit(
+          () => this.triggerCallbacks(CallbackType.Insert, boxes),
+          ctx,
+        );
       }
       const spentData = await this.actions.spendBoxes(
         spendInfoArray,
         block,
         this.id,
+        ctx?.manager,
       );
-      this.triggerCallbacks(CallbackType.Spend, spentData);
+      this.runAfterCommit(
+        () => this.triggerCallbacks(CallbackType.Spend, spentData),
+        ctx,
+      );
     } catch (e) {
       this.logger.error(
         `Error in storing data in ${this.getId()} of the block ${
@@ -279,7 +296,7 @@ class EventTriggerExtractor extends AbstractErgoBoxExtractor<
             break;
           }
         } catch {
-          continue;
+          /* empty */
         }
       }
     }

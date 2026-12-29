@@ -2,6 +2,7 @@ import { AbstractLogger } from '@rosen-bridge/abstract-logger';
 import JsonBigInt from '@rosen-bridge/json-bigint';
 import { BlockInfo, Transaction } from '@rosen-bridge/scanner-interfaces';
 
+import { BlockTransactionContext } from '../../abstractExtractor';
 import { AbstractErgoEntity } from '../database';
 import { ErgoInitializer } from '../initializers';
 import {
@@ -64,11 +65,13 @@ export abstract class AbstractErgoTxExtractor<
    * or they can override extractTxData and hasTxData methods instead.
    * @param txs - List of transactions in the block
    * @param block - Block information
+   * @param ctx - Block transaction context, missing only in the initialization
    * @returns true if the process is completed successfully and false otherwise
    */
   processTransactions = async (
     txs: Transaction[],
     block: BlockInfo,
+    ctx?: BlockTransactionContext,
   ): Promise<boolean> => {
     try {
       const txsData: Array<ExtractedData> = [];
@@ -89,7 +92,14 @@ export abstract class AbstractErgoTxExtractor<
       }
 
       if (txsData.length > 0) {
-        if (!(await this.actions.storeEntities(txsData, block, this.getId()))) {
+        if (
+          !(await this.actions.storeEntities(
+            txsData,
+            block,
+            this.getId(),
+            ctx?.manager,
+          ))
+        ) {
           this.logger.warn(
             `Data insertion failed for ${this.getId()} at the block ${
               block.height
@@ -97,7 +107,10 @@ export abstract class AbstractErgoTxExtractor<
           );
           return false;
         }
-        this.triggerCallbacks(CallbackType.Insert, txsData);
+        this.runAfterCommit(
+          () => this.triggerCallbacks(CallbackType.Insert, txsData),
+          ctx,
+        );
       }
     } catch (e) {
       this.logger.error(

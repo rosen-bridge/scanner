@@ -5,9 +5,6 @@ import {
   Unique,
 } from '@rosen-bridge/extended-typeorm';
 
-const PROCESSING = 'PROCESSING';
-const PROCEED = 'PROCEED';
-
 @Entity('block_entity')
 @Unique(['scanner', 'height'])
 @Unique(['hash', 'scanner'])
@@ -24,9 +21,6 @@ export class BlockEntity {
 
   @Column({ type: 'varchar' })
   parentHash: string;
-
-  @Column({ type: 'varchar' })
-  status: string;
 
   @Column({ type: 'varchar', nullable: true })
   extra?: string;
@@ -46,5 +40,3 @@ export class BlockEntity {
   @Column({ type: 'int', nullable: true })
   day?: number;
 }
-
-export { PROCEED, PROCESSING };

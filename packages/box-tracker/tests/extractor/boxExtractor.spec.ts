@@ -8,7 +8,7 @@ import { ErgoBox } from '../../lib';
 import * as boxHandler from '../../lib/boxHandler';
 import { MAX_BOX_LENGTH } from '../../lib/const';
 import { BoxExtractor } from '../../lib/extractor/boxExtractor';
-import { createMockErgoBox } from '../testUtils';
+import { createContext, createMockErgoBox } from '../testUtils';
 
 describe('MockBoxTracker', () => {
   let boxExtractor: BoxExtractor;
@@ -70,7 +70,9 @@ describe('MockBoxTracker', () => {
       const txs: Transaction[] = [
         { id: 'tx1', inputs: [box1], outputs: [box2], dataInputs: [] },
       ];
-      await boxExtractor.processTransactions(txs, mockBlock);
+      const { ctx, runHooks } = await createContext();
+      await boxExtractor.processTransactions(txs, mockBlock, ctx);
+      await runHooks();
 
       expect(getBoxes()).toEqual(initialBoxes);
     });
@@ -105,7 +107,9 @@ describe('MockBoxTracker', () => {
       ];
       const before = getBoxes()?.map((b) => b.boxId) ?? [];
 
-      await boxExtractor.processTransactions(txs, mockBlock);
+      const { ctx, runHooks } = await createContext();
+      await boxExtractor.processTransactions(txs, mockBlock, ctx);
+      await runHooks();
       const after = getBoxes()?.map((b) => b.boxId) ?? [];
       expect(after.slice(0, -1)).toEqual(before);
       expect(after.at(-1)).toBe('b3');
@@ -141,7 +145,14 @@ describe('MockBoxTracker', () => {
           dataInputs: [],
         },
       ];
-      await boxExtractor.processTransactions(txs, mockBlock);
+      const { ctx, runHooks } = await createContext();
+      const result = await boxExtractor.processTransactions(
+        txs,
+        mockBlock,
+        ctx,
+      );
+      expect(result).toBe(true);
+      await runHooks();
       const after = getBoxes().map((b) => b.boxId);
       expect(after).not.toContain(before.at(0));
       expect(after.at(-1)).toBe('newUnspentBox');
@@ -150,21 +161,101 @@ describe('MockBoxTracker', () => {
     });
 
     /**
-     * @target processTransactions should call init when no boxes exist
+     * @target processTransactions should use the prepared box when no boxes exist
+     *
      * @scenario
-     * - Mock init in boxTracker
-     * - Call processTransactions with an empty list of transactions
+     * - No box is stored
+     * - Call processTransactions with a prepared box and an empty list of transactions
      *
      * @expected
-     * - init is called once
+     * - The prepared box is tracked after the commit
+     * - The network is not called
      */
-    it('should call init when no boxes exist', async () => {
-      setBoxes([]);
-      const initSpy = vi.spyOn(boxExtractor, 'init').mockResolvedValue();
+    it('should use the prepared box when no boxes exist', async () => {
+      const getBoxSpy = vi.spyOn(boxExtractor['network'], 'getBox');
+      const { ctx, runHooks } = await createContext(createMockErgoBox('b1'));
 
-      await boxExtractor.processTransactions([], mockBlock);
+      const result = await boxExtractor.processTransactions([], mockBlock, ctx);
+      await runHooks();
 
-      expect(initSpy).toHaveBeenCalledWith();
+      expect(result).toBe(true);
+      expect(getBoxes()).toEqual([createMockErgoBox('b1')]);
+      expect(getBoxSpy).not.toHaveBeenCalled();
+    });
+
+    /**
+     * @target processTransactions should not change the boxes before the commit
+     *
+     * @scenario
+     * - One box is stored
+     * - Process a transaction creating a new tracked box, without running the hooks
+     *
+     * @expected
+     * - The boxes remain unchanged
+     */
+    it('should not change the boxes before the commit', async () => {
+      setBoxes([createMockErgoBox('b1')]);
+      vi.spyOn(boxHandler, 'generateTracker').mockReturnValue(() => true);
+      const { ctx } = await createContext();
+
+      const result = await boxExtractor.processTransactions(
+        [
+          {
+            id: 'tx1',
+            inputs: [],
+            outputs: [createMockErgoBox('b2')],
+            dataInputs: [],
+          },
+        ],
+        mockBlock,
+        ctx,
+      );
+
+      expect(result).toBe(true);
+      expect(getBoxes()).toEqual([createMockErgoBox('b1')]);
+    });
+  });
+
+  describe('prepareBlock', () => {
+    /**
+     * @target prepareBlock should return box of the network when no boxes exist
+     *
+     * @scenario
+     * - No box is stored
+     * - Mock getBox of the network
+     * - Call prepareBlock
+     *
+     * @expected
+     * - The network is called once and its box is returned
+     * - The boxes remain unchanged
+     */
+    it('should return box of the network when no boxes exist', async () => {
+      const box = createMockErgoBox('b1');
+      const getBoxSpy = vi
+        .spyOn(boxExtractor['network'], 'getBox')
+        .mockResolvedValue(box);
+
+      expect(await boxExtractor.prepareBlock()).toEqual(box);
+      expect(getBoxSpy).toHaveBeenCalledTimes(1);
+      expect(getBoxes()).toEqual([]);
+    });
+
+    /**
+     * @target prepareBlock should not call the network when boxes exist
+     *
+     * @scenario
+     * - One box is stored
+     * - Call prepareBlock
+     *
+     * @expected
+     * - The network is not called and undefined is returned
+     */
+    it('should not call the network when boxes exist', async () => {
+      setBoxes([createMockErgoBox('b1')]);
+      const getBoxSpy = vi.spyOn(boxExtractor['network'], 'getBox');
+
+      expect(await boxExtractor.prepareBlock()).toBeUndefined();
+      expect(getBoxSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -183,7 +274,9 @@ describe('MockBoxTracker', () => {
       const boxes: ErgoBox[] = [createMockErgoBox('b1', 'H1')];
       setBoxes(boxes);
 
-      await boxExtractor.forkBlock('UNKNOWN_HASH');
+      const { ctx, runHooks } = await createContext();
+      await boxExtractor.forkBlock('UNKNOWN_HASH', ctx);
+      await runHooks();
       const after = getBoxes().map((b) => b.boxId);
       expect(after).toHaveLength(1);
       expect(after.at(0)).toBe('b1');
@@ -205,10 +298,29 @@ describe('MockBoxTracker', () => {
       ];
       setBoxes(boxes);
 
-      await boxExtractor.forkBlock('H2');
+      const { ctx, runHooks } = await createContext();
+      await boxExtractor.forkBlock('H2', ctx);
+      await runHooks();
 
       expect(getBoxes()).toHaveLength(1);
       expect(getBoxes()[0].boxId).toBe('b1');
+    });
+
+    /**
+     * @target forkBlock should not change the boxes before the commit
+     *
+     * @scenario
+     * - One box is stored
+     * - Fork its block, without running the hooks
+     *
+     * @expected
+     * - The boxes remain unchanged
+     */
+    it('should not change the boxes before the commit', async () => {
+      setBoxes([createMockErgoBox('b1', 'H1')]);
+      const { ctx } = await createContext();
+      await boxExtractor.forkBlock('H1', ctx);
+      expect(getBoxes()).toEqual([createMockErgoBox('b1', 'H1')]);
     });
   });
 

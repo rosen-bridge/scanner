@@ -1,5 +1,6 @@
 import * as ergoLib from 'ergo-lib-wasm-nodejs';
 
+import { CallbackType } from '@rosen-bridge/abstract-extractor';
 import { DataSource } from '@rosen-bridge/extended-typeorm';
 import { ErgoNetworkType } from '@rosen-bridge/scanner-interfaces';
 
@@ -10,6 +11,7 @@ import {
   block,
   eventTriggerAddress,
   RWTId,
+  sampleEventEntity,
   spendTriggerTx,
   spendTriggerTxOldFormat,
 } from './testData';
@@ -63,7 +65,7 @@ describe('EventTriggerExtractor', () => {
     });
   });
 
-  describe('processTransaction', () => {
+  describe('processTransactions', () => {
     /**
      * 1 valid eventTrigger should save successfully
      * Dependency: Nothing
@@ -191,6 +193,7 @@ describe('EventTriggerExtractor', () => {
         expect.any(Array),
         block,
         extractor.id,
+        undefined,
       );
     });
 
@@ -228,7 +231,70 @@ describe('EventTriggerExtractor', () => {
         expect.any(Array),
         block,
         extractor.id,
+        undefined,
       );
+    });
+
+    /**
+     * @target EventTriggerExtractor.processTransactions should defer the callbacks until the commit
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a trigger spent in the second tx
+     * - hook callbacks for insert and spend
+     * - run test (call `processTransactions` with a context)
+     * - run the after commit hooks
+     * @expected
+     * - the new trigger should be stored and the old one should be spent
+     * - callbacks should be called only after running the hooks
+     */
+    it('should defer the callbacks until the commit', async () => {
+      const extractor = new EventTriggerExtractor(
+        'extractorId',
+        dataSource,
+        ErgoNetworkType.Node,
+        'node_url',
+        eventTriggerAddress,
+        RWTId,
+        permitAddress,
+        fraudAddress,
+      );
+      const repository = dataSource.getRepository(EventTriggerEntity);
+      await repository.insert({
+        ...sampleEventEntity,
+        identifier: spendTriggerTx.inputs[0].boxId,
+      });
+      const insertCallback = vi.fn();
+      const spendCallback = vi.fn();
+      await extractor.hook(CallbackType.Insert, insertCallback);
+      await extractor.hook(CallbackType.Spend, spendCallback);
+      const hooks: Array<() => void | Promise<void>> = [];
+
+      const res = await extractor.processTransactions(
+        [
+          eventTriggerTxGenerator(true, ['ff'], sampleEventData),
+          spendTriggerTx,
+        ],
+        block,
+        {
+          manager: dataSource.manager,
+          afterCommit: (fn) => {
+            hooks.push(fn);
+          },
+        },
+      );
+
+      expect(res).toEqual(true);
+      expect(await repository.count()).toEqual(2);
+      expect(await repository.countBy({ spendBlock: block.hash })).toEqual(1);
+      expect(insertCallback).not.toHaveBeenCalled();
+      expect(spendCallback).not.toHaveBeenCalled();
+
+      for (const hook of hooks) await hook();
+      expect(insertCallback).toHaveBeenCalledTimes(1);
+      expect(spendCallback).toHaveBeenCalledExactlyOnceWith([
+        { identifier: spendTriggerTx.inputs[0].boxId },
+      ]);
     });
   });
 });

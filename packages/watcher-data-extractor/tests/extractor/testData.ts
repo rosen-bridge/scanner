@@ -14,7 +14,6 @@ export const block: BlockEntity = {
   height: 10,
   hash: 'hash',
   parentHash: 'parentHash',
-  status: 'hi',
   scanner: '1',
   timestamp: 10,
 };
@@ -23,7 +22,6 @@ export const block2: BlockEntity = {
   height: 11,
   hash: 'hash2',
   parentHash: 'parentHash2',
-  status: 'hi',
   scanner: '1',
   timestamp: 11,
 };

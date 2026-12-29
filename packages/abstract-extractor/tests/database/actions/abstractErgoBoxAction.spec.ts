@@ -9,7 +9,7 @@ import {
   boxActionTestData,
   sampleEntities,
 } from '../../testData';
-import { createDatabase, TestBoxEntity } from '../../testUtils';
+import { createDatabase, runAndRollback, TestBoxEntity } from '../../testUtils';
 import { testData, TestErgoBoxAction } from './abstractErgoBoxAction.mock';
 
 describe('AbstractErgoBoxAction', () => {
@@ -41,6 +41,7 @@ describe('AbstractErgoBoxAction', () => {
         sampleEntities.slice(0, 2),
         block,
         'extractor1',
+        undefined,
       );
 
       const spendBlock = { ...block, hash: 'spendHash', height: 10006016 };
@@ -52,6 +53,7 @@ describe('AbstractErgoBoxAction', () => {
         spendInfos,
         spendBlock,
         'extractor1',
+        undefined,
       );
 
       const spentBox = await repository.findOneBy({
@@ -101,6 +103,7 @@ describe('AbstractErgoBoxAction', () => {
         sampleEntities.slice(0, 3),
         block,
         'extractor1',
+        undefined,
       );
 
       const spendInfos: Array<SpendInfo> = [
@@ -113,6 +116,7 @@ describe('AbstractErgoBoxAction', () => {
         spendInfos,
         block2,
         'extractor1',
+        undefined,
       );
 
       for (const spendInfo of spendInfos) {
@@ -157,11 +161,13 @@ describe('AbstractErgoBoxAction', () => {
         sampleEntities.slice(0, 2),
         block,
         'extractor1',
+        undefined,
       );
       await action.storeEntities(
         sampleEntities.slice(2, 3),
         block,
         'extractor2',
+        undefined,
       );
 
       const spendInfos: Array<SpendInfo> = [
@@ -174,6 +180,7 @@ describe('AbstractErgoBoxAction', () => {
         spendInfos,
         block2,
         'extractor1',
+        undefined,
       );
 
       const otherExtractorBox = await repository.findOneBy({
@@ -207,6 +214,7 @@ describe('AbstractErgoBoxAction', () => {
         sampleEntities.slice(0, 2),
         block,
         'extractor1',
+        undefined,
       );
 
       const spendInfos: Array<SpendInfo> = [
@@ -217,6 +225,7 @@ describe('AbstractErgoBoxAction', () => {
         spendInfos,
         block2,
         'extractor1',
+        undefined,
       );
 
       const spentCount = await repository.countBy({
@@ -245,7 +254,7 @@ describe('AbstractErgoBoxAction', () => {
         identifier: `boxId${index}`,
         serialized: `serialized${index}`,
       }));
-      await action.storeEntities(boxes, block, 'extractor1');
+      await action.storeEntities(boxes, block, 'extractor1', undefined);
 
       const spendInfos: Array<SpendInfo> = boxes.map((box, index) => ({
         txId: 'txId',
@@ -257,6 +266,7 @@ describe('AbstractErgoBoxAction', () => {
         spendInfos,
         block2,
         'extractor1',
+        undefined,
       );
 
       const lastBox = await repository.findOneBy({
@@ -271,6 +281,71 @@ describe('AbstractErgoBoxAction', () => {
         boxCount,
       );
       expect(spentBoxIds).toHaveLength(boxCount);
+    });
+
+    /**
+     * @target updateSpendingInfo should write only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert a box
+     * - run test in a transaction (call `updateSpendingInfo`)
+     * - roll back the transaction
+     * @expected
+     * - should start no other transaction
+     * - the box should be spent in the transaction
+     * - the box should be unspent after the rollback
+     */
+    it('should write only through the given manager', async () => {
+      await action.storeEntities(
+        [sampleEntities[0]],
+        block,
+        'extractor1',
+        undefined,
+      );
+      const identifier = sampleEntities[0].identifier;
+      await runAndRollback(dataSource, async (manager) => {
+        const startSpy = vi.spyOn(manager.queryRunner!, 'startTransaction');
+        const result = await action.updateSpendingInfo(
+          [{ txId: 'txId', boxId: identifier, index: 1 }],
+          block2,
+          'extractor1',
+          manager,
+        );
+        expect(result).toEqual([{ identifier }]);
+        expect(startSpy).not.toHaveBeenCalled();
+        const box = await manager
+          .getRepository(TestBoxEntity)
+          .findOneBy({ identifier });
+        expect(box?.spendBlock).toEqual(block2.hash);
+      });
+      expect((await repository.findOneBy({ identifier }))?.spendBlock).toEqual(
+        null,
+      );
+    });
+
+    /**
+     * @target updateSpendingInfo should rethrow errors when a manager is given
+     * @dependencies
+     * - database
+     * @scenario
+     * - drop the table
+     * - run test in a transaction (call `updateSpendingInfo`)
+     * @expected
+     * - should throw
+     */
+    it('should rethrow errors when a manager is given', async () => {
+      await dataSource.query('DROP TABLE "test_box_entity"');
+      await runAndRollback(dataSource, async (manager) => {
+        await expect(
+          action.updateSpendingInfo(
+            [{ txId: 'txId', boxId: 'boxId', index: 1 }],
+            block2,
+            'extractor1',
+            manager,
+          ),
+        ).rejects.toThrow('no such table');
+      });
     });
   });
 
@@ -293,12 +368,17 @@ describe('AbstractErgoBoxAction', () => {
       const spendInfos: Array<SpendInfo> = [
         { txId: 'txId', boxId: sampleEntities[0].identifier, index: 0 },
       ];
-      await action.updateSpendingInfo(spendInfos, block2, 'extractor');
+      await action.updateSpendingInfo(
+        spendInfos,
+        block2,
+        'extractor',
+        undefined,
+      );
       const queryRunner = dataSource.createQueryRunner();
       await queryRunner.connect();
       await queryRunner.startTransaction();
       const result = await action['revertBlockUpdates'](
-        queryRunner,
+        queryRunner.manager,
         'extractor',
         block2.hash,
       );

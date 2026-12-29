@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 
 import { DataSource, Repository } from '@rosen-bridge/extended-typeorm';
 
-import { EvmTxExtractor, AddressTxsEntity } from '../../lib';
+import { EvmTxExtractor, AddressTxsEntity, EvmTxStatus } from '../../lib';
 import {
   createDatabase,
   insertMockBlock,
@@ -30,40 +30,138 @@ describe('EvmTxExtractor', () => {
     dataSource = await createDatabase();
     vi.clearAllMocks();
   });
+
+  const block = { height: 0, hash: 'block 1' };
+  const createExtractor = () =>
+    new EvmTxExtractor(
+      dataSource,
+      'extractor1',
+      address,
+      'https://test.rpc.com',
+      undefined,
+      false,
+    );
+
+  /**
+   * mocks `wait` of the txs: the first two succeed and the last one fails with
+   * a call exception. the second tx is not from the tracked address
+   */
+  const mockWait = () => [
+    vi.spyOn(txs[0], 'wait').mockResolvedValue(Transaction.from(txs[0]) as any),
+    vi.spyOn(txs[1], 'wait').mockResolvedValue(Transaction.from(txs[1]) as any),
+    vi.spyOn(txs[2], 'wait').mockRejectedValue({ code: 'CALL_EXCEPTION' }),
+  ];
+
+  describe('prepareBlock', () => {
+    /**
+     * @target EvmTxExtractor.prepareBlock should return status of the transactions of the address
+     * @dependencies
+     * - rpc
+     * @scenario
+     * - mock `wait` function of the transactions
+     *   - the first one to return the transaction
+     *   - the last one to throw CallException
+     * - run test (call `prepareBlock` with 3 txs, one of them from another address)
+     * @expected
+     * - should return succeed and failed status for txs of the address
+     * - should ignore the tx of the other address
+     * - should write nothing to database
+     */
+    it('should return status of the transactions of the address', async () => {
+      const waitSpies = mockWait();
+      const result = await createExtractor().prepareBlock(txs, block);
+      expect(result).toEqual(
+        new Map([
+          [txs[0].hash, EvmTxStatus.succeed],
+          [txs[2].hash, EvmTxStatus.failed],
+        ]),
+      );
+      expect(waitSpies[1]).not.toHaveBeenCalled();
+      expect(await dataSource.getRepository(AddressTxsEntity).count()).toEqual(
+        0,
+      );
+    });
+
+    /**
+     * @target EvmTxExtractor.prepareBlock should rethrow errors other than CallException
+     * @dependencies
+     * - rpc
+     * @scenario
+     * - mock `wait` function of a transaction to throw a network error
+     * - run test (call `prepareBlock`)
+     * @expected
+     * - should throw the same error
+     */
+    it('should rethrow errors other than CallException', async () => {
+      vi.spyOn(txs[0], 'wait').mockRejectedValue(Error('timeout'));
+      await expect(
+        createExtractor().prepareBlock([txs[0]], block),
+      ).rejects.toThrow('timeout');
+    });
+
+    /**
+     * @target EvmTxExtractor.prepareBlock should throw when result of waiting is null
+     * @dependencies
+     * - rpc
+     * @scenario
+     * - mock `wait` function of a transaction to return null
+     * - run test (call `prepareBlock`)
+     * @expected
+     * - should throw ImpossibleBehavior
+     */
+    it('should throw when result of waiting is null', async () => {
+      vi.spyOn(txs[0], 'wait').mockResolvedValue(null);
+      await expect(
+        createExtractor().prepareBlock([txs[0]], block),
+      ).rejects.toThrow('ImpossibleBehavior');
+    });
+
+    /**
+     * @target EvmTxExtractor.prepareBlock should throw when `from` or `hash` is null
+     * @dependencies
+     * @scenario
+     * - run test for a tx with null `from` and one with null `hash`
+     * @expected
+     * - should throw ImpossibleBehavior
+     */
+    it.each(['from', 'hash'])(
+      'should throw when `%s` is null',
+      async (field) => {
+        const tx = { from: address, hash: '0x01', [field]: null };
+        await expect(
+          createExtractor().prepareBlock([tx as any], block),
+        ).rejects.toThrow('ImpossibleBehavior');
+      },
+    );
+  });
+
   describe('processTransactions', () => {
     /**
      * @target EvmTxExtractor.processTransactions should insert all
-     * transactions of the address into database
+     * transactions of the address into database using the prepared statuses
+     * @dependencies
+     * - database
      * @scenario
-     * - mock `wait` function of the transactions
-     *   - two txs to return the transaction
-     *   - one tx to throw CallException
-     * - call processTransactions with 3 txs in a block
+     * - prepare the block with 3 txs, one of them from another address
+     * - run test (call `processTransactions`)
      * @expected
      * - two instances of txId must be inserted into database with expected data
+     * - `wait` should not be called while processing
      */
     it('should insert all transactions of the address into database', async () => {
-      const extractor = new EvmTxExtractor(
-        dataSource,
-        'extractor1',
-        address,
-        'https://test.rpc.com',
-        undefined,
-        false,
-      );
+      const extractor = createExtractor();
       const repository = dataSource.getRepository(AddressTxsEntity);
-      await repository.createQueryBuilder().delete().execute();
-      vi.spyOn(txs[0], 'wait').mockReturnValue(Transaction.from(txs[0]) as any);
-      vi.spyOn(txs[1], 'wait').mockReturnValue(Transaction.from(txs[1]) as any);
-      vi.spyOn(txs[2], 'wait').mockImplementation(() => {
-        throw {
-          code: 'CALL_EXCEPTION',
-        };
+      const waitSpies = mockWait();
+      const prepared = await extractor.prepareBlock(txs, block);
+      waitSpies.forEach((spy) => spy.mockClear());
+
+      await extractor.processTransactions(txs, block, {
+        manager: dataSource.manager,
+        afterCommit: vi.fn(),
+        prepared,
       });
-      await extractor.processTransactions(txs, {
-        height: 0,
-        hash: 'block 1',
-      });
+
+      waitSpies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
       const elements = await repository.find();
       expect(elements.length).toEqual(expectedExtractedTxs.length);
       for (const { status, tx } of expectedExtractedTxs) {
@@ -77,6 +175,34 @@ describe('EvmTxExtractor', () => {
         expect(element.status).toEqual(status);
       }
     });
+
+    /**
+     * @target EvmTxExtractor.processTransactions should fail without writing when the block is not prepared
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test without prepared data, and with an empty one
+     * @expected
+     * - should throw in both cases
+     * - `wait` should not be called and nothing should be stored
+     */
+    it.each([undefined, new Map()])(
+      'should fail without writing when the block is not prepared',
+      async (prepared) => {
+        const waitSpies = mockWait();
+        await expect(
+          createExtractor().processTransactions(txs, block, {
+            manager: dataSource.manager,
+            afterCommit: vi.fn(),
+            prepared,
+          }),
+        ).rejects.toThrow('prepared');
+        waitSpies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
+        expect(
+          await dataSource.getRepository(AddressTxsEntity).count(),
+        ).toEqual(0);
+      },
+    );
   });
 
   describe('hasEventInHeightRange', () => {

@@ -14,6 +14,7 @@ import {
 } from '../../../lib';
 import {
   ExtractorTest,
+  StoringExtractorTest,
   TestAbstractScanner,
   insertBlocks,
   createDatabase,
@@ -30,6 +31,76 @@ describe('AbstractScanner', () => {
     active: true,
     blockCleanupThresholdDuration: 1000,
     blockTrimCountInRound: 5,
+  };
+
+  const nextBlock = { height: 4, parentHash: '3', hash: '4', timestamp: 40 };
+
+  /**
+   * creates a scanner with two extractors and 3 processed blocks
+   */
+  const createScannerWithExtractors = async () => {
+    const scanner = new TestAbstractScanner(
+      'first',
+      dataSource,
+      blockCleanupConfig,
+    );
+    const extractors = ['ext1', 'ext2'].map(
+      (id) => new StoringExtractorTest(id),
+    );
+    for (const extractor of extractors)
+      await scanner.action.updateOrInsertExtractorStatus(extractor.id, 0, '0');
+    scanner['extractors'].push(...extractors);
+    for (let height = 1; height <= 3; height++)
+      await scanner['processBlockTransactions'](
+        {
+          height,
+          parentHash: `${height - 1}`,
+          hash: `${height}`,
+          timestamp: height * 10,
+        },
+        [],
+      );
+    for (const extractor of extractors) {
+      extractor.callbacks = [];
+      extractor.contexts = [];
+    }
+    return { scanner, extractors };
+  };
+
+  /**
+   * checks that status of both extractors points to the block
+   */
+  const expectStatus = async (
+    scanner: TestAbstractScanner,
+    height: number,
+    hash: string,
+  ) => {
+    const statuses = await scanner.action.getExtractorsStatus(['ext1', 'ext2']);
+    expect(statuses.map((s) => [s.updateHeight, s.updateBlockHash])).toEqual([
+      [height, hash],
+      [height, hash],
+    ]);
+  };
+
+  /**
+   * checks that database has only the 3 initial blocks with their data, and no
+   * callback is called
+   */
+  const expectUnchanged = async (
+    scanner: TestAbstractScanner,
+    extractors: StoringExtractorTest[],
+  ) => {
+    const blocks = await scanner.action.getLastSavedBlocks(0, 10);
+    expect(blocks.map((block) => block.hash)).toEqual(['3', '2', '1']);
+    for (const extractor of extractors) {
+      expect(await extractor.getStoredBlocks(dataSource)).toEqual([
+        '1',
+        '2',
+        '3',
+      ]);
+      expect(extractor.callbacks).toEqual([]);
+    }
+    await expectStatus(scanner, 3, '3');
   };
 
   describe('registerExtractor', () => {
@@ -152,6 +223,62 @@ describe('AbstractScanner', () => {
       expect(extractor.forked.length).toEqual(1);
       expect(extractor.forked[0]).toEqual('10');
     });
+
+    /**
+     * @target forkBlock should change nothing when an extractor throws
+     * @dependencies
+     * - database
+     * @scenario
+     * - store 3 blocks with data of two extractors
+     * - mock the second extractor to throw on fork
+     * - run test (call `forkBlock` for the last block)
+     * @expected
+     * - should throw
+     * - all blocks and data should still exist, with unchanged status
+     * - no callback should be called
+     */
+    it('should change nothing when an extractor throws', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      vi.spyOn(extractors[1], 'forkBlock').mockRejectedValue(Error('failed'));
+
+      await expect(scanner['forkBlock'](3)).rejects.toThrow('failed');
+
+      await expectUnchanged(scanner, extractors);
+    });
+
+    /**
+     * @target forkBlock should keep the reverted blocks reverted when a lower block fails
+     * @dependencies
+     * - database
+     * @scenario
+     * - store 3 blocks with data of two extractors
+     * - mock the second extractor to throw on fork of the second block
+     * - run test (call `forkBlock` for all blocks)
+     * @expected
+     * - should throw
+     * - only the last block should be reverted, with its data and status
+     * - callbacks should be called only for the last block
+     */
+    it('should keep the reverted blocks reverted when a lower block fails', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      const originalFork = extractors[1].forkBlock;
+      vi.spyOn(extractors[1], 'forkBlock').mockImplementation(
+        async (hash, ctx) => {
+          if (hash === '2') throw Error('failed');
+          await originalFork(hash, ctx);
+        },
+      );
+
+      await expect(scanner['forkBlock'](1)).rejects.toThrow('failed');
+
+      const blocks = await scanner.action.getLastSavedBlocks(0, 10);
+      expect(blocks.map((block) => block.hash)).toEqual(['2', '1']);
+      for (const extractor of extractors) {
+        expect(await extractor.getStoredBlocks(dataSource)).toEqual(['1', '2']);
+        expect(extractor.callbacks).toEqual(['delete 3']);
+      }
+      await expectStatus(scanner, 2, '2');
+    });
   });
 
   describe('processBlockTransactions', () => {
@@ -204,28 +331,149 @@ describe('AbstractScanner', () => {
     });
 
     /**
-     * Test when extractor raise Exception must rethrow it.
-     * Dependency: Nothing
-     * Scenario: Mock extractor to raise exception when pass transactions to it.
-     * Expected: throw exception
+     * @target processBlockTransactions should store the block, data of all extractors and their status
+     * @dependencies
+     * - database
+     * @scenario
+     * - set two extractors with status of the parent block
+     * - run test (call `processBlockTransactions`)
+     * @expected
+     * - should return the saved block
+     * - block, extracted data and extractors status should be stored
+     * - callbacks should be called once, in registration order
      */
-    it('should rethrow when extractor raise exception', async () => {
-      const scanner = new TestAbstractScanner(
-        'first',
-        dataSource,
-        blockCleanupConfig,
+    it('should store the block, data of all extractors and their status', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      const calls: string[] = [];
+      for (const extractor of extractors)
+        extractor.callbacks.push = (item) => calls.push(extractor.id + item);
+
+      const result = await scanner['processBlockTransactions'](nextBlock, []);
+
+      expect(result).toMatchObject(nextBlock);
+      expect(await scanner.action.getLastSavedBlock()).toEqual(result);
+      for (const extractor of extractors)
+        expect(await extractor.getStoredBlocks(dataSource)).toContain('4');
+      await expectStatus(scanner, 4, '4');
+      expect(calls).toEqual(['ext1insert 4', 'ext2insert 4']);
+    });
+
+    /**
+     * @target processBlockTransactions should store nothing when an extractor returns false
+     * @dependencies
+     * - database
+     * @scenario
+     * - set two extractors and mock the second one to return false
+     * - run test (call `processBlockTransactions`)
+     * @expected
+     * - should return false
+     * - block and data of the first extractor should not be stored
+     * - extractors status should not change
+     * - no callback should be called
+     */
+    it('should store nothing when an extractor returns false', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      vi.spyOn(extractors[1], 'processTransactions').mockResolvedValue(false);
+
+      const result = await scanner['processBlockTransactions'](nextBlock, []);
+
+      expect(result).toEqual(false);
+      await expectUnchanged(scanner, extractors);
+    });
+
+    /**
+     * @target processBlockTransactions should store nothing and return false when an extractor throws
+     * @dependencies
+     * - database
+     * @scenario
+     * - set two extractors and mock the second one to throw once
+     * - run test twice (call `processBlockTransactions`)
+     * @expected
+     * - the first call should return false, store nothing and call no callback
+     * - the runner should be released
+     * - the second call should store the block
+     */
+    it('should store nothing and return false when an extractor throws', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      vi.spyOn(extractors[1], 'processTransactions').mockRejectedValueOnce(
+        Error('failed'),
       );
-      const extractor = new ExtractorTest('test');
-      vi.spyOn(extractor, 'processTransactions').mockImplementation(() =>
-        Promise.reject('this is my error on save'),
+      const releaseSpy = vi.spyOn(dataSource.createQueryRunner(), 'release');
+
+      const result = await scanner['processBlockTransactions'](nextBlock, []);
+
+      expect(result).toEqual(false);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+      await expectUnchanged(scanner, extractors);
+      expect(
+        await scanner['processBlockTransactions'](nextBlock, []),
+      ).toMatchObject(nextBlock);
+    });
+
+    /**
+     * @target processBlockTransactions should prepare all extractors before the transaction and pass each one its own result
+     * @dependencies
+     * - database
+     * @scenario
+     * - set two extractors, only the first one overriding `prepareBlock`
+     * - run test (call `processBlockTransactions`)
+     * @expected
+     * - no transaction should be active in `prepareBlock`
+     * - the first extractor should get its prepared data
+     * - the second extractor should get undefined
+     */
+    it('should prepare all extractors before the transaction and pass each one its own result', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      const runner = dataSource.createQueryRunner();
+      const startSpy = vi.spyOn(runner, 'startTransaction');
+      const txs = [{ height: 4, blockHash: '4' }];
+      const prepareSpy = vi
+        .spyOn(extractors[0], 'prepareBlock')
+        .mockImplementation(async () => {
+          expect(startSpy).not.toHaveBeenCalled();
+          return 'prepared data';
+        });
+      const defaultPrepareSpy = vi.spyOn(extractors[1], 'prepareBlock');
+
+      await scanner['processBlockTransactions'](nextBlock, txs);
+
+      expect(prepareSpy).toHaveBeenCalledExactlyOnceWith(txs, nextBlock);
+      expect(defaultPrepareSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        startSpy.mock.invocationCallOrder[0],
       );
-      scanner['extractors'].push(extractor);
-      await expect(() => {
-        return scanner['processBlockTransactions'](
-          { height: 1, parentHash: ' ', hash: '1', timestamp: 10 },
-          [{ height: 1, blockHash: '1' }],
-        );
-      }).rejects.toBeTruthy();
+      expect(extractors[0].contexts[0].prepared).toEqual('prepared data');
+      expect(extractors[1].contexts[0].prepared).toBeUndefined();
+    });
+
+    /**
+     * @target processBlockTransactions should not open a transaction when preparing an extractor fails
+     * @dependencies
+     * - database
+     * @scenario
+     * - set two extractors and mock `prepareBlock` of the second one to throw
+     * - run test (call `processBlockTransactions`)
+     * @expected
+     * - should return false
+     * - no transaction should be started and no extractor should process the block
+     * - nothing should be stored and no callback should be called
+     */
+    it('should not open a transaction when preparing an extractor fails', async () => {
+      const { scanner, extractors } = await createScannerWithExtractors();
+      vi.spyOn(extractors[1], 'prepareBlock').mockRejectedValue(
+        Error('rpc is down'),
+      );
+      const startSpy = vi.spyOn(
+        dataSource.createQueryRunner(),
+        'startTransaction',
+      );
+
+      const result = await scanner['processBlockTransactions'](nextBlock, []);
+
+      expect(result).toEqual(false);
+      expect(startSpy).not.toHaveBeenCalled();
+      for (const extractor of extractors)
+        expect(extractor.contexts).toEqual([]);
+      await expectUnchanged(scanner, extractors);
     });
   });
 

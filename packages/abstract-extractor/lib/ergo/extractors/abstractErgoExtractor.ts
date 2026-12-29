@@ -5,7 +5,10 @@ import { SelectQueryBuilder } from '@rosen-bridge/extended-typeorm';
 import { Transaction } from '@rosen-bridge/scanner-interfaces';
 import { Mutex } from '@rosen-bridge/semaphore';
 
-import { AbstractExtractor } from '../../abstractExtractor';
+import {
+  AbstractExtractor,
+  BlockTransactionContext,
+} from '../../abstractExtractor';
 import { AbstractErgoEntity, AbstractErgoAction } from '../database';
 import {
   AbstractEntityData,
@@ -107,15 +110,41 @@ export abstract class AbstractErgoExtractor<
   }
 
   /**
+   * run a side effect after the block transaction is committed
+   * if there is no block transaction (initialization), run it immediately
+   * @param fn
+   * @param ctx
+   */
+  protected runAfterCommit(
+    fn: () => void | Promise<void>,
+    ctx?: BlockTransactionContext,
+  ): void {
+    if (ctx) ctx.afterCommit(fn);
+    else void fn();
+  }
+
+  /**
    * fork one block and remove all stored information for this block
    * @param hash block hash
+   * @param ctx block transaction context
    */
-  forkBlock = async (hash: string): Promise<void> => {
-    const result = await this.actions.deleteBlockData(hash, this.getId());
-    if (result.deletedData.length > 0)
-      this.triggerCallbacks(CallbackType.Delete, result.deletedData);
-    if (result.updatedData.length > 0)
-      this.triggerCallbacks(CallbackType.Update, result.updatedData);
+  forkBlock = async (
+    hash: string,
+    ctx: BlockTransactionContext,
+  ): Promise<void> => {
+    const { deletedData, updatedData } = await this.actions.deleteBlockData(
+      hash,
+      this.getId(),
+      ctx.manager,
+    );
+    if (deletedData.length > 0)
+      ctx.afterCommit(() =>
+        this.triggerCallbacks(CallbackType.Delete, deletedData),
+      );
+    if (updatedData.length > 0)
+      ctx.afterCommit(() =>
+        this.triggerCallbacks(CallbackType.Update, updatedData),
+      );
   };
 
   /**

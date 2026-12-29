@@ -3,6 +3,7 @@ import {
   AbstractObservationExtractor,
   ObservationEntity,
 } from '@rosen-bridge/abstract-observation-extractor';
+import { BlockDbAction } from '@rosen-bridge/abstract-scanner';
 import { DataSource } from '@rosen-bridge/extended-typeorm';
 
 import { RawDataProviderStateEntityAction } from './actions/rawDataProviderStateEntityAction';
@@ -10,6 +11,7 @@ import { RawDataProviderStateEntity } from './entities';
 
 export abstract class AbstractRawDataProvider<TxType> {
   protected action: RawDataProviderStateEntityAction;
+  protected blockAction: BlockDbAction;
 
   constructor(
     protected chain: string,
@@ -20,6 +22,11 @@ export abstract class AbstractRawDataProvider<TxType> {
     this.action = new RawDataProviderStateEntityAction(
       dataSource,
       logger.child('rawDataProviderStateEntityAction'),
+    );
+    this.blockAction = new BlockDbAction(
+      dataSource,
+      chain,
+      logger.child('blockDbAction'),
     );
   }
 
@@ -96,7 +103,8 @@ export abstract class AbstractRawDataProvider<TxType> {
     observation: ObservationEntity,
   ) => Promise<TxType[] | undefined>;
   /**
-   * Process observation and write rawData
+   * Process observation and write rawData in a single database transaction
+   * network data is fetched before the transaction is opened
    *
    * @param observation
    * @return {boolean} determining result of process done successfully or no
@@ -109,7 +117,14 @@ export abstract class AbstractRawDataProvider<TxType> {
         throw new Error(
           `Transaction [${observation.sourceTxId}] not found or invalid response from ${this.chain} chain.`,
         );
-      this.extractor.processTransactions(txs, block);
+      const prepared = await this.extractor.prepareBlock(txs, block);
+      const success = await this.blockAction.runInBlockTransaction((ctx) =>
+        this.extractor.processTransactions(txs, block, { ...ctx, prepared }),
+      );
+      if (!success)
+        throw new Error(
+          `Storing observations of block [${block.hash}] was not successful`,
+        );
     } catch (err) {
       this.logger.error(
         `Processing of observation for ${this.chain} failed: ${err}`,

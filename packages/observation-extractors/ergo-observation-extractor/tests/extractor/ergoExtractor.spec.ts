@@ -80,6 +80,7 @@ describe('extractorErgo', () => {
       const res = await extractor.processTransactions(
         [Tx1, Tx2, Tx3],
         generateBlockEntity(dataSource, '1', '1', 500000),
+        { manager: dataSource.manager, afterCommit: vi.fn() },
       );
       expect(res).toEqual(true);
       const repository = dataSource.getRepository(ObservationEntity);

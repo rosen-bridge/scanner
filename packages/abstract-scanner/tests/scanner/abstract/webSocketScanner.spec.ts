@@ -1,10 +1,11 @@
 import { DataSource, Repository } from '@rosen-bridge/extended-typeorm';
 
-import { BlockEntity, PROCEED } from '../../../lib';
+import { BlockEntity } from '../../../lib';
 import { BlockCleanupConfig } from '../../../lib';
 import {
   createDatabase,
   FailExtractor,
+  StoringExtractorTest,
   TestWebSocketScanner,
 } from './abstract.mock';
 
@@ -26,7 +27,6 @@ describe('webSocketScanner', () => {
       hash: 'block 1',
       parentHash: 'block 0',
       height: 100,
-      status: PROCEED,
       scanner: scanner.name(),
       timestamp: 1,
     });
@@ -164,6 +164,43 @@ describe('webSocketScanner', () => {
       expect(block.parentHash).toEqual('block 1');
       expect(block.scanner).toEqual(scanner.name());
     });
+
+    /**
+     * @target webSocketScanner.stepForward should store nothing for a block when an extractor fails
+     * @dependencies
+     * - database
+     * @scenario
+     * - register an extractor that stores data and one that always fails
+     * - run test (call `stepForward` with a valid block)
+     * @expected
+     * - the block and the data of the first extractor should not exist
+     * - no callback should be called
+     */
+    it('should store nothing for a block when an extractor fails', async () => {
+      const storingExtractor = new StoringExtractorTest('ext1');
+      const failingExtractor = new StoringExtractorTest('ext2');
+      const processSpy = vi
+        .spyOn(failingExtractor, 'processTransactions')
+        .mockResolvedValue(false);
+      for (const extractor of [storingExtractor, failingExtractor])
+        scanner['extractors'].push(
+          extractor as unknown as (typeof scanner)['extractors'][number],
+        );
+      await scanner['stepForward'](
+        {
+          hash: 'block 2',
+          parentHash: 'block 1',
+          height: 101,
+          extra: '',
+          timestamp: 10,
+        },
+        [],
+      );
+      expect(processSpy).toHaveBeenCalledTimes(scanner.maxTryBlock);
+      expect(await repository.countBy({ height: 101 })).toEqual(0);
+      expect(await storingExtractor.getStoredBlocks(dataSource)).toEqual([]);
+      expect(storingExtractor.callbacks).toEqual([]);
+    });
   });
 
   describe('stepBackward', () => {
@@ -181,7 +218,6 @@ describe('webSocketScanner', () => {
         hash: 'block 2',
         parentHash: 'block 1',
         height: 101,
-        status: PROCEED,
         scanner: scanner.name(),
         timestamp: 2,
       });

@@ -4,7 +4,11 @@ import {
   BlockEntity,
   migrations as blockMigration,
 } from '@rosen-bridge/abstract-scanner';
-import { DataSource, Repository } from '@rosen-bridge/extended-typeorm';
+import {
+  DataSource,
+  EntityManager,
+  Repository,
+} from '@rosen-bridge/extended-typeorm';
 
 import {
   AddressTxsEntity,
@@ -78,7 +82,6 @@ export const insertMockBlock = async (
     height,
     hash,
     parentHash,
-    status: 'PROCEED',
     scanner,
     timestamp: Math.floor(Date.now() / 1000),
   });
@@ -109,5 +112,22 @@ export const insertMockTransactions = async (
       extractor,
       status: EvmTxStatus.succeed,
     });
+  }
+};
+
+/**
+ * runs the function in a transaction and rolls it back
+ */
+export const runAndRollback = async (
+  dataSource: DataSource,
+  fn: (manager: EntityManager) => Promise<unknown>,
+) => {
+  const runner = dataSource.createQueryRunner();
+  await runner.startTransaction();
+  try {
+    await fn(runner.manager);
+  } finally {
+    await runner.rollbackTransaction();
+    await runner.release();
   }
 };

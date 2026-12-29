@@ -5,7 +5,11 @@ import { ObservationEntity } from '../../lib';
 import { ObservationEntityAction } from '../../lib/actions/db';
 import { observationEntity1, observationEntity2 } from '../extractor/testData';
 import { firstObservations, secondObservations } from '../observations.mock';
-import { createDatabase, generateBlockEntity } from '../utils.mock';
+import {
+  createDatabase,
+  generateBlockEntity,
+  runAndRollback,
+} from '../utils.mock';
 
 let dataSource: DataSource;
 let action: ObservationEntityAction;
@@ -16,7 +20,7 @@ describe('ObservationEntityAction', () => {
     action = new ObservationEntityAction(dataSource);
   });
 
-  describe('storeObservation', () => {
+  describe('storeObservations', () => {
     /**
      * 2 valid Observations should save successfully
      * Dependency: Nothing
@@ -29,6 +33,7 @@ describe('ObservationEntityAction', () => {
         firstObservations,
         generateBlockEntity(dataSource, '1'),
         'extractor-test',
+        dataSource.manager,
       );
       expect(res).toEqual(true);
       const repository = await dataSource.getRepository(ObservationEntity);
@@ -78,6 +83,7 @@ describe('ObservationEntityAction', () => {
         secondObservations,
         generateBlockEntity(dataSource, '1'),
         'second-extractor',
+        dataSource.manager,
       );
       expect(res).toEqual(true);
       const [secondInsertRows, secondInsertRowsCount] =
@@ -128,6 +134,7 @@ describe('ObservationEntityAction', () => {
         [{ ...firstObservations[0], toAddress: 'newAddress' }],
         generateBlockEntity(dataSource, '1'),
         'first-extractor',
+        dataSource.manager,
       );
       expect(res).toEqual(true);
       const [secondInsertRows, secondInsertRowsCount] =
@@ -172,6 +179,7 @@ describe('ObservationEntityAction', () => {
         [{ ...firstObservations[0] }],
         generateBlockEntity(dataSource, '1'),
         'second-extractor',
+        dataSource.manager,
       );
       expect(res).toEqual(true);
       const [secondInsertRows, secondInsertRowsCount] =
@@ -215,6 +223,7 @@ describe('ObservationEntityAction', () => {
         [{ ...firstObservations[0], requestId: 'reqId1-1' }],
         generateBlockEntity(dataSource, '1'),
         'first-extractor',
+        dataSource.manager,
       );
       expect(res).toEqual(true);
       const [secondInsertRows, secondInsertRowsCount] =
@@ -263,6 +272,7 @@ describe('ObservationEntityAction', () => {
         [{ ...firstObservations[0], rawData: 'override-mocked-raw-data' }],
         generateBlockEntity(dataSource, '1'),
         'first-extractor',
+        dataSource.manager,
       );
       expect(res).toEqual(true);
       const [newRows, count] = await repository.findAndCount();
@@ -277,6 +287,69 @@ describe('ObservationEntityAction', () => {
         }),
       );
       expect(newRows[1]).toEqual(expect.objectContaining(firstObservations[0]));
+    });
+
+    /**
+     * @target storeObservations should read and write only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test twice in a transaction (call `storeObservations` with the same
+     *   observations in two blocks)
+     * - roll back the transaction
+     * @expected
+     * - should start no other transaction
+     * - the second call should update the observations stored by the first one
+     * - no observation should exist after the rollback
+     */
+    it('should store observations only through the given manager', async () => {
+      const block1 = generateBlockEntity(dataSource, '1');
+      const block2 = generateBlockEntity(dataSource, '2', '1', 2);
+      await runAndRollback(dataSource, async (manager) => {
+        const startSpy = vi.spyOn(manager.queryRunner!, 'startTransaction');
+        for (const block of [block1, block2])
+          expect(
+            await action.storeObservations(
+              firstObservations,
+              block,
+              'extractor-test',
+              manager,
+            ),
+          ).toEqual(true);
+        expect(startSpy).not.toHaveBeenCalled();
+        const rows = await manager.getRepository(ObservationEntity).find();
+        expect(rows.map((row) => row.block)).toEqual(['2', '2']);
+      });
+      expect(await dataSource.getRepository(ObservationEntity).count()).toEqual(
+        0,
+      );
+    });
+
+    /**
+     * @target storeObservations should throw database errors
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test with an invalid observation (call `storeObservations`)
+     * @expected
+     * - should throw the database error
+     */
+    it('should throw database errors', async () => {
+      const block = generateBlockEntity(dataSource, '1');
+      const invalidObservation = {
+        ...firstObservations[0],
+        amount: null as unknown as string,
+      };
+      await runAndRollback(dataSource, async (manager) => {
+        await expect(
+          action.storeObservations(
+            [invalidObservation],
+            block,
+            'extractor-test',
+            manager,
+          ),
+        ).rejects.toThrow('NOT NULL constraint failed');
+      });
     });
   });
 
@@ -317,6 +390,7 @@ describe('ObservationEntityAction', () => {
           ],
           block,
           extractor,
+          dataSource.manager,
         );
       };
       const block1 = generateBlockEntity(dataSource, 'block1');
@@ -328,10 +402,39 @@ describe('ObservationEntityAction', () => {
       expect(
         (await dataSource.getRepository(ObservationEntity).find()).length,
       ).toEqual(4);
-      await action.deleteBlockObservation('block1', 'ergo');
+      await action.deleteBlockObservation('block1', 'ergo', dataSource.manager);
       expect(
         (await dataSource.getRepository(ObservationEntity).find()).length,
       ).toEqual(3);
+    });
+
+    /**
+     * @target deleteBlockObservation should delete only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - store two observations
+     * - run test in a transaction (call `deleteBlockObservation`)
+     * - roll back the transaction
+     * @expected
+     * - observations should not exist in the transaction
+     * - observations should exist after the rollback
+     */
+    it('should delete observations only through the given manager', async () => {
+      const repository = dataSource.getRepository(ObservationEntity);
+      await action.storeObservations(
+        firstObservations,
+        generateBlockEntity(dataSource, '1'),
+        'extractor-test',
+        dataSource.manager,
+      );
+      await runAndRollback(dataSource, async (manager) => {
+        await action.deleteBlockObservation('1', 'extractor-test', manager);
+        expect(await manager.getRepository(ObservationEntity).count()).toEqual(
+          0,
+        );
+      });
+      expect(await repository.count()).toEqual(2);
     });
   });
 

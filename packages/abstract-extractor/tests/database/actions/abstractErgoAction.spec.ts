@@ -1,7 +1,7 @@
 import { DataSource, Repository } from '@rosen-bridge/extended-typeorm';
 
 import { block, block2, sampleEntities, sampleEntities2 } from '../../testData';
-import { createDatabase, TestEntity } from '../../testUtils';
+import { createDatabase, runAndRollback, TestEntity } from '../../testUtils';
 import { TestErgoAction } from './abstractErgoAction.mock';
 
 describe('AbstractErgoAction', () => {
@@ -30,6 +30,7 @@ describe('AbstractErgoAction', () => {
         sampleEntities.slice(0, 2),
         block,
         'extractor1',
+        undefined,
       );
 
       const [rows, rowsCount] = await repository.findAndCount();
@@ -81,6 +82,7 @@ describe('AbstractErgoAction', () => {
         [sampleEntities[0], sampleEntities[1]],
         block,
         'second-extractor',
+        undefined,
       );
 
       const [insertedRows] = await repository.findAndCount();
@@ -136,6 +138,7 @@ describe('AbstractErgoAction', () => {
         ],
         block,
         'extractor',
+        undefined,
       );
       const [secondInsertRows, secondInsertRowsCount] =
         await repository.findAndCount();
@@ -148,6 +151,80 @@ describe('AbstractErgoAction', () => {
         height: block.height,
       });
       expect(result).toEqual(true);
+    });
+
+    /**
+     * @target storeEntities should write only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert an entity
+     * - run test in a transaction (call `storeEntities` with the stored entity
+     *   and a new one)
+     * - roll back the transaction
+     * @expected
+     * - should start no other transaction
+     * - both writes should exist in the transaction
+     * - both writes should be removed by the rollback
+     */
+    it('should store entities only through the given manager', async () => {
+      await action.storeEntities(
+        [sampleEntities[0]],
+        block,
+        'extractor1',
+        undefined,
+      );
+      await runAndRollback(dataSource, async (manager) => {
+        const startSpy = vi.spyOn(manager.queryRunner!, 'startTransaction');
+        const result = await action.storeEntities(
+          sampleEntities.slice(0, 2),
+          block2,
+          'extractor1',
+          manager,
+        );
+        expect(result).toEqual(true);
+        expect(startSpy).not.toHaveBeenCalled();
+        expect(
+          await manager
+            .getRepository(TestEntity)
+            .countBy({ block: block2.hash }),
+        ).toEqual(2);
+      });
+      const rows = await repository.find();
+      expect(rows.map((row) => [row.identifier, row.block])).toEqual([
+        [sampleEntities[0].identifier, block.hash],
+      ]);
+    });
+
+    /**
+     * @target storeEntities should rethrow errors when a manager is given
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test with an invalid entity (call `storeEntities`), with and
+     *   without a manager
+     * @expected
+     * - should throw with the manager
+     * - should return false without the manager
+     */
+    it('should rethrow errors of storing entities when a manager is given', async () => {
+      const invalidEntity = {
+        ...sampleEntities[0],
+        serialized: null as unknown as string,
+      };
+      await runAndRollback(dataSource, async (manager) => {
+        await expect(
+          action.storeEntities([invalidEntity], block, 'extractor1', manager),
+        ).rejects.toThrow('NOT NULL constraint failed');
+      });
+      expect(
+        await action.storeEntities(
+          [invalidEntity],
+          block,
+          'extractor1',
+          undefined,
+        ),
+      ).toEqual(false);
     });
   });
 
@@ -168,10 +245,20 @@ describe('AbstractErgoAction', () => {
         sampleEntities.slice(0, 2),
         block,
         'extractor1',
+        undefined,
       );
-      await action.storeEntities(sampleEntities.slice(2), block2, 'extractor1');
+      await action.storeEntities(
+        sampleEntities.slice(2),
+        block2,
+        'extractor1',
+        undefined,
+      );
 
-      const result = await action.deleteBlockData(block2.hash, 'extractor1');
+      const result = await action.deleteBlockData(
+        block2.hash,
+        'extractor1',
+        undefined,
+      );
 
       const [rows, rowsCount] = await repository.findAndCount();
 
@@ -185,6 +272,40 @@ describe('AbstractErgoAction', () => {
         ),
         updatedData: [],
       });
+    });
+
+    /**
+     * @target deleteBlockData should delete only through the given manager
+     * @dependencies
+     * - database
+     * @scenario
+     * - insert two entities
+     * - run test in a transaction (call `deleteBlockData`)
+     * - roll back the transaction
+     * @expected
+     * - should start no other transaction
+     * - entities should not exist in the transaction
+     * - entities should exist after the rollback
+     */
+    it('should delete block data only through the given manager', async () => {
+      await action.storeEntities(
+        sampleEntities.slice(0, 2),
+        block,
+        'extractor1',
+        undefined,
+      );
+      await runAndRollback(dataSource, async (manager) => {
+        const startSpy = vi.spyOn(manager.queryRunner!, 'startTransaction');
+        const result = await action.deleteBlockData(
+          block.hash,
+          'extractor1',
+          manager,
+        );
+        expect(result.deletedData).toHaveLength(2);
+        expect(startSpy).not.toHaveBeenCalled();
+        expect(await manager.getRepository(TestEntity).count()).toEqual(0);
+      });
+      expect(await repository.count()).toEqual(2);
     });
   });
 

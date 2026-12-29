@@ -1,4 +1,4 @@
-import { BlockEntity, PROCEED } from '../../lib';
+import { BlockEntity } from '../../lib';
 
 export const sampleBlocks1: Omit<BlockEntity, 'id'>[] = [
   {
@@ -6,7 +6,6 @@ export const sampleBlocks1: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld1',
     parentHash: 'parentHashOld1',
     scanner: 'scanner1',
-    status: PROCEED,
     timestamp: 1,
   },
   {
@@ -14,7 +13,6 @@ export const sampleBlocks1: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld2',
     parentHash: 'parentHashOld2',
     scanner: 'scanner1',
-    status: PROCEED,
     timestamp: 2,
   },
   {
@@ -22,7 +20,6 @@ export const sampleBlocks1: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld3',
     parentHash: 'parentHashOld3',
     scanner: 'scanner1',
-    status: PROCEED,
     timestamp: 3,
   },
   {
@@ -30,7 +27,6 @@ export const sampleBlocks1: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld4',
     parentHash: 'parentHashOld4',
     scanner: 'scanner1',
-    status: PROCEED,
     timestamp: 4,
   },
   {
@@ -38,7 +34,6 @@ export const sampleBlocks1: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld5',
     parentHash: 'parentHashOld5',
     scanner: 'scanner1',
-    status: PROCEED,
     timestamp: 5,
   },
 ];
@@ -49,7 +44,6 @@ export const sampleBlocks2: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld6',
     parentHash: 'parentHashOld6',
     scanner: 'scanner2',
-    status: PROCEED,
     timestamp: 6,
   },
   {
@@ -57,7 +51,6 @@ export const sampleBlocks2: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld7',
     parentHash: 'parentHashOld7',
     scanner: 'scanner2',
-    status: PROCEED,
     timestamp: 7,
   },
   {
@@ -65,7 +58,13 @@ export const sampleBlocks2: Omit<BlockEntity, 'id'>[] = [
     hash: 'blockhashOld8',
     parentHash: 'parentHashOld8',
     scanner: 'scanner2',
-    status: PROCEED,
     timestamp: 8,
   },
 ];
+
+export const testBlock = {
+  height: 12,
+  hash: 'blockhash',
+  parentHash: 'parenthash',
+  timestamp: 10,
+};

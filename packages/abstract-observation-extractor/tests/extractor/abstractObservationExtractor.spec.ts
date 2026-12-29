@@ -47,6 +47,7 @@ describe('AbstractObservationExtractor', () => {
       const res = await extractor.processTransactions(
         [tx],
         generateBlockEntity(dataSource, 'block-id'),
+        { manager: dataSource.manager, afterCommit: vi.fn() },
       );
 
       // check returned valid
@@ -98,6 +99,7 @@ describe('AbstractObservationExtractor', () => {
       const res = await extractor.processTransactions(
         [tx],
         generateBlockEntity(dataSource, 'block-id'),
+        { manager: dataSource.manager, afterCommit: vi.fn() },
       );
 
       // check returned valid

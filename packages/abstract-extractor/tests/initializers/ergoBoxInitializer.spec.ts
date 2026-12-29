@@ -210,11 +210,13 @@ describe('ErgoBoxInitializer', () => {
         [mockSpendRecords[0], mockSpendRecords[2]],
         { hash: 'block1', height: 1000 },
         'test-extractor-id',
+        undefined,
       );
       expect(mockActions.updateSpendingInfo).toHaveBeenCalledWith(
         [mockSpendRecords[1]],
         { hash: 'block2', height: 2000 },
         'test-extractor-id',
+        undefined,
       );
     });
 

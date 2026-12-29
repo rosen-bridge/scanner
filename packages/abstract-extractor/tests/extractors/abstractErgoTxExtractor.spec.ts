@@ -6,7 +6,9 @@ import {
   CallbackType,
   AbstractErgoEntity,
 } from '../../lib';
+import { TestErgoAction } from '../database/actions/abstractErgoAction.mock';
 import { block, extractedData, tx } from '../testData';
+import { createContext, createDatabase, TestEntity } from '../testUtils';
 import { MockedErgoTxExtractor } from './abstractErgoTxExtractor.mock';
 
 describe('AbstractErgoTxExtractor', () => {
@@ -52,6 +54,7 @@ describe('AbstractErgoTxExtractor', () => {
         [extractedData],
         block,
         'TestErgoExtractor',
+        undefined,
       );
       expect(result).toEqual(true);
       expect(triggerCallbacks).toBeCalledWith(CallbackType.Insert, [
@@ -177,6 +180,7 @@ describe('AbstractErgoTxExtractor', () => {
         [extractedData],
         block,
         'TestErgoExtractor',
+        undefined,
       );
       expect(result).toEqual(false);
       expect(triggerCallbacks).not.toBeCalled();
@@ -250,12 +254,46 @@ describe('AbstractErgoTxExtractor', () => {
         [extractedData, extractedData2],
         block,
         'TestErgoExtractor',
+        undefined,
       );
       expect(result).toEqual(true);
       expect(triggerCallbacks).toBeCalledWith(CallbackType.Insert, [
         extractedData,
         extractedData2,
       ]);
+    });
+
+    /**
+     * @target processTransactions should defer the insert callback until the commit
+     * @dependencies
+     * - database
+     * @scenario
+     * - run test (call `processTransactions` with a context)
+     * - run the after commit hooks
+     * @expected
+     * - data should be stored, but the callback should not be called before
+     *   running the hooks
+     * - the callback should be called after it
+     */
+    it('should defer the insert callback until the commit', async () => {
+      const dataSource = await createDatabase();
+      const data = { identifier: tx.id, serialized: 'serialized' };
+      const extractor = new MockedErgoTxExtractor();
+      extractor.actions = new TestErgoAction(dataSource);
+      extractor.hasTxData = () => true;
+      vitest.spyOn(extractor, 'extractTxData').mockReturnValue(data);
+      const insertCallback = vitest.fn();
+      await extractor.hook(CallbackType.Insert, insertCallback);
+      const { ctx, runHooks } = createContext(dataSource.manager);
+
+      const result = await extractor.processTransactions([tx], block, ctx);
+
+      expect(result).toEqual(true);
+      expect(await dataSource.getRepository(TestEntity).count()).toEqual(1);
+      expect(insertCallback).not.toBeCalled();
+
+      await runHooks();
+      expect(insertCallback).toHaveBeenCalledExactlyOnceWith([data]);
     });
   });
 });

@@ -1,6 +1,6 @@
 import { AbstractLogger, DummyLogger } from '@rosen-bridge/abstract-logger';
 import { ObservationEntity } from '@rosen-bridge/abstract-observation-extractor';
-import { BlockEntity, PROCEED } from '@rosen-bridge/abstract-scanner';
+import { BlockEntity } from '@rosen-bridge/abstract-scanner';
 import {
   DataSource,
   MoreThan,
@@ -27,7 +27,7 @@ export class RawDataProviderStateEntityAction {
   /**
    * Stores one RawDataProviderStateEntity in the database
    *
-   * @param rawDataProviderEntities
+   * @param rawDataProviderEntity
    * @returns {RawDataProviderStateEntity} saved instance
    */
   store = async (
@@ -72,6 +72,7 @@ export class RawDataProviderStateEntityAction {
    *
    * @param chain
    * @param offsetHeight
+   * @param extractorId
    * @param length
    * @returns {ObservationEntity[]} Chain-related observations
    */
@@ -104,7 +105,7 @@ export class RawDataProviderStateEntityAction {
     height: number,
   ): Promise<BlockEntity | undefined> => {
     const block = await this.blockRepository.findOne({
-      where: { status: PROCEED, scanner: scannerName, height: height },
+      where: { scanner: scannerName, height: height },
     });
     return block || undefined;
   };
@@ -119,7 +120,7 @@ export class RawDataProviderStateEntityAction {
     chain: string,
   ): Promise<BlockEntity | undefined> => {
     const block = await this.blockRepository.findOne({
-      where: { status: PROCEED, scanner: chain },
+      where: { scanner: chain },
       order: { height: 'ASC' },
     });
     return block || undefined;
